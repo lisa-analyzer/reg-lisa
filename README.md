@@ -142,3 +142,7 @@ The same is true for the tests, which can be run using the run configuration for
 <a href="https://github.com/lisa-analyzer/reg-lisa/graphs/contributors">
   <img src="https://contrib.rocks/image?repo=lisa-analyzer/reg-lisa" />
 </a>
+
+## License
+
+RegLiSA is released under the [MIT License](LICENSE).
