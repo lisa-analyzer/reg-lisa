@@ -91,6 +91,16 @@ public class CombinationDomainLattice<V extends Lattice<V>> implements ValueLatt
 	private final ExpressionEvaluator<V> evaluator;
 
 	/**
+	 * The value environment at the entry of the current large-statement, i.e.,
+	 * the last time the symbolic component was reset to top. Identifiers
+	 * occurring in symbolic expressions denote their values at block entry, so
+	 * symbolic expressions must be evaluated against this environment rather
+	 * than the current one (which may already reflect assignments performed
+	 * inside the block). Not part of the printed representation.
+	 */
+	private final ValueEnvironment<V> entryEnv;
+
+	/**
 	 * Builds a {@link CombinationDomainLattice} whose symbolic and value
 	 * components are both top.
 	 *
@@ -113,9 +123,34 @@ public class CombinationDomainLattice<V extends Lattice<V>> implements ValueLatt
 	 */
 	public CombinationDomainLattice(SymbolicDomainLattice symbolic, ValueEnvironment<V> env,
 			ExpressionEvaluator<V> evaluator) {
+		this(symbolic, env, env, evaluator);
+	}
+
+	/**
+	 * Builds a combination domain lattice element, also recording the value
+	 * environment at the entry of the current large-statement.
+	 *
+	 * @param symbolic  the symbolic component
+	 * @param env       the value environment component
+	 * @param entryEnv  the value environment at block entry
+	 * @param evaluator the expression evaluator strategy
+	 */
+	public CombinationDomainLattice(SymbolicDomainLattice symbolic, ValueEnvironment<V> env,
+			ValueEnvironment<V> entryEnv, ExpressionEvaluator<V> evaluator) {
 		this.symbolic = symbolic;
 		this.env = env;
+		this.entryEnv = entryEnv == null ? env : entryEnv;
 		this.evaluator = evaluator;
+	}
+
+	/**
+	 * Returns the value environment at the entry of the current
+	 * large-statement.
+	 *
+	 * @return the block-entry value environment
+	 */
+	public ValueEnvironment<V> getEntryEnv() {
+		return entryEnv;
 	}
 
 	@Override
@@ -123,6 +158,7 @@ public class CombinationDomainLattice<V extends Lattice<V>> implements ValueLatt
 		return new CombinationDomainLattice<>(
 				symbolic.store(target, source),
 				env.store(target, source),
+				entryEnv.store(target, source),
 				evaluator);
 	}
 
@@ -136,6 +172,7 @@ public class CombinationDomainLattice<V extends Lattice<V>> implements ValueLatt
 		return new CombinationDomainLattice<>(
 				symbolic.forgetIdentifier(id, pp),
 				env.forgetIdentifier(id, pp),
+				entryEnv.forgetIdentifier(id, pp),
 				evaluator);
 	}
 
@@ -145,6 +182,7 @@ public class CombinationDomainLattice<V extends Lattice<V>> implements ValueLatt
 		return new CombinationDomainLattice<>(
 				symbolic.forgetIdentifiersIf(test, pp),
 				env.forgetIdentifiersIf(test, pp),
+				entryEnv.forgetIdentifiersIf(test, pp),
 				evaluator);
 	}
 
@@ -154,6 +192,7 @@ public class CombinationDomainLattice<V extends Lattice<V>> implements ValueLatt
 		return new CombinationDomainLattice<>(
 				symbolic.forgetIdentifiers(ids, pp),
 				env.forgetIdentifiers(ids, pp),
+				entryEnv.forgetIdentifiers(ids, pp),
 				evaluator);
 	}
 
@@ -171,6 +210,7 @@ public class CombinationDomainLattice<V extends Lattice<V>> implements ValueLatt
 		return new CombinationDomainLattice<>(
 				symbolic.pushScope(token, pp),
 				env.pushScope(token, pp),
+				entryEnv.pushScope(token, pp),
 				evaluator);
 	}
 
@@ -178,7 +218,7 @@ public class CombinationDomainLattice<V extends Lattice<V>> implements ValueLatt
 	public CombinationDomainLattice<V> popScope(ScopeToken token, ProgramPoint pp) throws SemanticException {
 		SymbolicDomainLattice newSymbolic = symbolic.popScope(token, pp);
 		ValueEnvironment<V> newEnv = env.popScope(token, pp);
-		return new CombinationDomainLattice<>(newSymbolic, newEnv, evaluator);
+		return new CombinationDomainLattice<>(newSymbolic, newEnv, entryEnv.popScope(token, pp), evaluator);
 	}
 
 	@Override
@@ -212,7 +252,9 @@ public class CombinationDomainLattice<V extends Lattice<V>> implements ValueLatt
 		if (other.isBottom() || isTop())
 			return this;
 		ValueEnvironment<V> lubEnv = env.lub(other.env);
-		return new CombinationDomainLattice<>(other.symbolic, this.env.isTop() ? other.env : lubEnv, evaluator);
+		ValueEnvironment<V> lubEntry = entryEnv.lub(other.entryEnv);
+		return new CombinationDomainLattice<>(other.symbolic, this.env.isTop() ? other.env : lubEnv,
+				this.env.isTop() ? other.entryEnv : lubEntry, evaluator);
 	}
 
 	/**
@@ -271,6 +313,32 @@ public class CombinationDomainLattice<V extends Lattice<V>> implements ValueLatt
 			ValueEnvironment<V> base,
 			ExpressionEvaluator<V> evaluator)
 			throws SemanticException {
+		return refineEnvFromSymbolic(sym, base, base, evaluator);
+	}
+
+	/**
+	 * Same as
+	 * {@link #refineEnvFromSymbolic(SymbolicDomainLattice, ValueEnvironment, ExpressionEvaluator)},
+	 * but evaluates the symbolic expressions against {@code entry}, the value
+	 * environment at the entry of the current large-statement, while writing
+	 * the derived values into {@code base}.
+	 *
+	 * @param <V>       the abstract value type
+	 * @param sym       the symbolic state to use for refinement
+	 * @param entry     the value environment at block entry
+	 * @param base      the value environment to refine
+	 * @param evaluator the expression evaluator strategy
+	 *
+	 * @return the refined value environment
+	 *
+	 * @throws SemanticException if an error occurs during refinement
+	 */
+	public static <V extends Lattice<V>> ValueEnvironment<V> refineEnvFromSymbolic(
+			SymbolicDomainLattice sym,
+			ValueEnvironment<V> entry,
+			ValueEnvironment<V> base,
+			ExpressionEvaluator<V> evaluator)
+			throws SemanticException {
 		if (sym.isTop() || sym.isBottom())
 			return base;
 
@@ -279,7 +347,7 @@ public class CombinationDomainLattice<V extends Lattice<V>> implements ValueLatt
 			SymbolicExpression expr = sym.getSymbolicExpression(id);
 			if (expr == null)
 				continue;
-			V derived = evaluator.evaluate(expr, base, sym);
+			V derived = evaluator.evaluate(expr, entry, sym);
 			result = result.putState(id, derived);
 		}
 		return result;
@@ -477,7 +545,7 @@ public class CombinationDomainLattice<V extends Lattice<V>> implements ValueLatt
 
 	@Override
 	public int hashCode() {
-		return Objects.hash(env, symbolic);
+		return Objects.hash(env, symbolic, entryEnv);
 	}
 
 	@Override
@@ -490,6 +558,7 @@ public class CombinationDomainLattice<V extends Lattice<V>> implements ValueLatt
 			return false;
 		CombinationDomainLattice<?> other = (CombinationDomainLattice<?>) obj;
 		return Objects.equals(env, other.env)
-				&& Objects.equals(symbolic, other.symbolic);
+				&& Objects.equals(symbolic, other.symbolic)
+				&& Objects.equals(entryEnv, other.entryEnv);
 	}
 }

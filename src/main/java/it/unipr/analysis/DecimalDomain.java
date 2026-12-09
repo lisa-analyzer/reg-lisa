@@ -114,8 +114,12 @@ public class DecimalDomain
 			ProgramPoint pp,
 			SemanticOracle oracle) {
 		BinaryOperator op = expression.getOperator();
-		if (op instanceof NumericMax)
+		if (op instanceof NumericMax) {
+			// max on an unreachable (bottom) operand is unreachable
+			if (left.isBottom() || right.isBottom())
+				return DecimalInterval.BOTTOM;
 			return new DecimalInterval(left.getLow().max(right.getLow()), left.getHigh().max(right.getHigh()));
+		}
 		if (!(op instanceof DivisionOperator) && (left.isTop() || right.isTop()))
 			return DecimalInterval.TOP;
 		if (op instanceof AdditionOperator)

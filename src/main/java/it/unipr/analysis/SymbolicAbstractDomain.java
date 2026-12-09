@@ -268,6 +268,22 @@ public class SymbolicAbstractDomain implements ValueDomain<SymbolicDomainLattice
 	 *
 	 * @return the simplified expression
 	 */
+	/**
+	 * Public entry point to the semantics-preserving simplifier: reduces
+	 * {@code expr} to a canonical linear form when possible, and otherwise
+	 * applies the {@code max(0, e)} simplifications justified by the path
+	 * condition of {@code state}.
+	 *
+	 * @param expr  the symbolic expression to simplify
+	 * @param state the symbolic state providing the path condition; may be
+	 *                  {@code null}
+	 *
+	 * @return the simplified expression
+	 */
+	public SymbolicExpression normalize(SymbolicExpression expr, SymbolicDomainLattice state) {
+		return simplify(expr, state);
+	}
+
 	private SymbolicExpression simplify(SymbolicExpression expr, SymbolicDomainLattice state) {
 		Optional<LinearCombination> lc = toLinearCombination(expr);
 		if (lc.isPresent())
@@ -300,7 +316,7 @@ public class SymbolicAbstractDomain implements ValueDomain<SymbolicDomainLattice
 			}
 
 			// Rebuild with simplified inner if it changed
-			if (simplifiedInner != inner) {
+			if (!simplifiedInner.equals(inner)) {
 				BinaryExpression bin = (BinaryExpression) expr;
 				SymbolicExpression newLeft = isZeroConstant(bin.getLeft()) ? bin.getLeft() : simplifiedInner;
 				SymbolicExpression newRight = isZeroConstant(bin.getLeft()) ? simplifiedInner : bin.getRight();
@@ -316,7 +332,9 @@ public class SymbolicAbstractDomain implements ValueDomain<SymbolicDomainLattice
 			BinaryExpression bin = (BinaryExpression) expr;
 			SymbolicExpression newLeft = simplify(bin.getLeft(), state);
 			SymbolicExpression newRight = simplify(bin.getRight(), state);
-			if (newLeft != bin.getLeft() || newRight != bin.getRight()) {
+			// compare structurally: simplify may return an equal but new
+			// object, and a reference check would then loop forever
+			if (!newLeft.equals(bin.getLeft()) || !newRight.equals(bin.getRight())) {
 				BinaryExpression rebuilt = new BinaryExpression(
 						bin.getStaticType(), newLeft, newRight,
 						bin.getOperator(), bin.getCodeLocation());
@@ -440,23 +458,10 @@ public class SymbolicAbstractDomain implements ValueDomain<SymbolicDomainLattice
 			} else if (innerSign.isNegative()) {
 				// inner < 0, so max(0, inner) = 0
 				v = new Constant(v.getStaticType(), 0, v.getCodeLocation());
-			} else {
-				// Sign unknown: add 'inner >= 0' to the path condition, then
-				// immediately re-simplify v with the updated PC so that
-				// max(0, inner) collapses to inner on the spot.
-				Constant zero = new Constant(Untyped.INSTANCE, 0, SyntheticLocation.INSTANCE);
-				SymbolicExpression geZero = new BinaryExpression(
-						Untyped.INSTANCE, reluInner, zero,
-						ComparisonGe.INSTANCE, SyntheticLocation.INSTANCE);
-				newPathCondition = simplifyPathCondition(new BinaryExpression(
-						Untyped.INSTANCE, newPathCondition, geZero,
-						LogicalAnd.INSTANCE, SyntheticLocation.INSTANCE));
-				// Re-simplify with the updated path condition: now
-				// getSignOfExpr(inner) returns ZERO, so max(0, inner) → inner.
-				SymbolicDomainLattice tempState = new SymbolicDomainLattice(
-						newPathCondition, state.getSymbolicState());
-				v = simplify(v, tempState);
 			}
+			// Sign unknown: keep max(0, inner) as is. Assuming 'inner >= 0'
+			// here
+			// would discard the executions where inner is negative (unsound).
 		}
 
 		GenericMapLattice<Identifier, ExpressionSet> cpy = state.getSymbolicState().putState(id, new ExpressionSet(v));

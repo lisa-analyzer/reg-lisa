@@ -49,9 +49,17 @@ import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Paths;
+import java.util.ArrayList;
 import java.util.List;
+import org.antlr.v4.runtime.CharStream;
 import org.antlr.v4.runtime.CharStreams;
 import org.antlr.v4.runtime.CommonTokenStream;
+import org.antlr.v4.runtime.ParserRuleContext;
+import org.antlr.v4.runtime.TokenStreamRewriter;
+import org.antlr.v4.runtime.misc.Interval;
+import org.antlr.v4.runtime.tree.ParseTree;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -164,6 +172,95 @@ public class RegLiSAFrontend extends RegParserBaseVisitor<Object> {
 	}
 
 	/**
+	 * Number of iterates of each Kleene star that are computed separately
+	 * before falling back to the standard loop fixpoint. {@code 0} (the
+	 * default) keeps the standard while-loop translation.
+	 */
+	private static int kleeneUnrolling = 0;
+
+	/**
+	 * Sets how many iterates of each Kleene star are computed separately.
+	 * <p>
+	 * With {@code k > 0}, {@code (b ?; S)*} is evaluated as in the regular
+	 * commands semantics, {@code ⊔_n (b?; S)^n}, by joining the first {@code k}
+	 * iterates, each computed on the abstract output of the previous one, with
+	 * the standard loop started after {@code k} iterations (which keeps the
+	 * analysis sound when the loop runs longer); the exit condition {@code !b}
+	 * is then applied to the join. When the guard fails within {@code k}
+	 * iterations, the trailing loop is unreachable and the result is exactly
+	 * the join of the iterates.
+	 *
+	 * @param k the number of iterates computed separately ({@code 0} disables
+	 *              it)
+	 */
+	public static void setKleeneUnrolling(int k) {
+		kleeneUnrolling = Math.max(0, k);
+	}
+
+	/**
+	 * Rewrites every outermost Kleene star {@code (b ?; S)*} of {@code source}
+	 * into
+	 * {@code ((skip | ((b?); S) | ... | ((b?); S)^k; (b ?; S)*); (!(b) ?))}.
+	 * The rewriting is done on a single line, so the positions of the
+	 * statements following the loop are left unchanged.
+	 */
+	static String unrollKleene(String source, String name, int k) {
+		CharStream chars = CharStreams.fromString(source, name);
+		CommonTokenStream tokens = new CommonTokenStream(new RegLexer(chars));
+		RegParser parser = new RegParser(tokens);
+		ParseTree tree = parser.program();
+
+		List<RegParser.KleeneContext> loops = new ArrayList<>();
+		collectOutermostKleene(tree, loops);
+		if (loops.isEmpty())
+			return source;
+
+		TokenStreamRewriter rewriter = new TokenStreamRewriter(tokens);
+		for (RegParser.KleeneContext loop : loops) {
+			String b = text(chars, loop.b());
+			String body = chars.getText(Interval.of(loop.e(0).start.getStartIndex(),
+					loop.e(loop.e().size() - 1).stop.getStopIndex()));
+			String iterate = "((" + b + " ?); " + body + ")";
+
+			List<String> branches = new ArrayList<>();
+			branches.add("skip");
+			for (int i = 1; i <= k; i++) {
+				StringBuilder sb = new StringBuilder("(");
+				for (int j = 0; j < i; j++)
+					sb.append(j == 0 ? "" : "; ").append(iterate);
+				if (i == k)
+					sb.append("; (").append(b).append(" ?; ").append(body).append(")*");
+				branches.add(sb.append(")").toString());
+			}
+			String union = branches.get(k);
+			for (int i = k - 1; i >= 0; i--)
+				union = "(" + branches.get(i) + " | " + union + ")";
+
+			// put the expansion on the first line of the loop, then pad with
+			// the
+			// loop's line breaks so that later statements keep their lines
+			String original = text(chars, loop);
+			String expansion = ("(" + union + "; (!(" + b + ") ?))").replaceAll("\\s*\\R\\s*", " ");
+			String padding = original.replaceAll("[^\\n]", "");
+			rewriter.replace(loop.start, loop.stop, expansion + padding);
+		}
+		return rewriter.getText();
+	}
+
+	private static void collectOutermostKleene(ParseTree node, List<RegParser.KleeneContext> out) {
+		if (node instanceof RegParser.KleeneContext) {
+			out.add((RegParser.KleeneContext) node);
+			return;
+		}
+		for (int i = 0; i < node.getChildCount(); i++)
+			collectOutermostKleene(node.getChild(i), out);
+	}
+
+	private static String text(CharStream chars, ParserRuleContext ctx) {
+		return chars.getText(Interval.of(ctx.start.getStartIndex(), ctx.stop.getStopIndex()));
+	}
+
+	/**
 	 * Performs the actual work of parsing the input file and constructing the
 	 * LiSA Program object. Sets up the ANTLR lexer and parser, then initiates
 	 * the AST traversal by visiting the root program node.
@@ -176,9 +273,15 @@ public class RegLiSAFrontend extends RegParserBaseVisitor<Object> {
 		try {
 			// Set up the ANTLR lexer
 			RegLexer lexer;
-			try (InputStream stream = new FileInputStream(file)) {
-				lexer = new RegLexer(CharStreams.fromStream(stream, StandardCharsets.UTF_8));
-			}
+			if (kleeneUnrolling > 0) {
+				String source = new String(Files.readAllBytes(Paths.get(file)), StandardCharsets.UTF_8);
+				String unrolled = unrollKleene(source, file, kleeneUnrolling);
+				log.info("Kleene stars evaluated iterate-wise up to {} iterations:\n{}", kleeneUnrolling, unrolled);
+				lexer = new RegLexer(CharStreams.fromString(unrolled, file));
+			} else
+				try (InputStream stream = new FileInputStream(file)) {
+					lexer = new RegLexer(CharStreams.fromStream(stream, StandardCharsets.UTF_8));
+				}
 
 			// Set up the ANTLR parser
 			RegParser parser = new RegParser(new CommonTokenStream(lexer));
