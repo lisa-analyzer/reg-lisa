@@ -331,29 +331,6 @@ public class SymbolicAbstractDomain implements ValueDomain<SymbolicDomainLattice
 	}
 
 	/**
-	 * Simplifies a fully evaluated symbolic expression. First attempts to
-	 * reduce it to a canonical linear form via
-	 * {@link #toLinearCombination(SymbolicExpression)}. When that fails,
-	 * applies relu-specific simplifications for {@code max(0, inner)}
-	 * expressions:
-	 * <ul>
-	 * <li>if {@code inner} is a non-negative constant, returns
-	 * {@code inner};</li>
-	 * <li>if {@code inner} is a negative constant, returns {@code 0};</li>
-	 * <li>if {@code inner} is itself a relu expression (always &ge; 0), strips
-	 * the outer {@code max(0, ...)}, returning {@code inner};</li>
-	 * <li>if {@code state} is provided and the path condition implies
-	 * {@code inner &ge; 0}, returns {@code inner};</li>
-	 * <li>otherwise rebuilds {@code max(0, simplified_inner)}.</li>
-	 * </ul>
-	 *
-	 * @param expr  the symbolic expression to simplify
-	 * @param state the current symbolic state used to query the path condition
-	 *                  for sign information; may be {@code null}
-	 *
-	 * @return the simplified expression
-	 */
-	/**
 	 * Public entry point to the semantics-preserving simplifier: reduces
 	 * {@code expr} to a canonical linear form when possible, and otherwise
 	 * applies the {@code max(0, e)} simplifications justified by the path

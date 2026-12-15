@@ -36,7 +36,7 @@
     "synchronousListeners" : "",
     "syntacticChecks" : "",
     "useWideningPoints" : "false",
-    "wideningThreshold" : "5",
+    "wideningThreshold" : "0",
     "workdir" : "reglisa-outputs/symbolic/test6"
   }
 }

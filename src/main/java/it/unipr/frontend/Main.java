@@ -22,9 +22,20 @@ import org.apache.commons.cli.ParseException;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+/**
+ * The command-line entry point of RegLiSA.
+ *
+ * @author <a href="mailto:vincenzo.arceri@unipr.it">Vincenzo Arceri</a>
+ */
 public class Main {
 	private static final Logger log = LogManager.getLogger(Main.class);
 
+	/**
+	 * Parses a REG program and dumps its CFG, optionally analyzing it (run with
+	 * {@code -h} for the options).
+	 *
+	 * @param args the command-line arguments
+	 */
 	public static void main(String[] args) {
 		Options options = getOptions();
 

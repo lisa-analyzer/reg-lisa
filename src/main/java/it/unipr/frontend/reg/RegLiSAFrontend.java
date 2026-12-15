@@ -71,22 +71,21 @@ import org.apache.logging.log4j.Logger;
  * <p>
  * The CFG construction follows these principles:
  * <ul>
- * <li>Each expression node returns a Pair<Statement, Statement> representing
- * entry and exit points</li>
+ * <li>Each expression node returns a {@code Pair<Statement, Statement>}
+ * representing entry and exit points</li>
  * <li>Control structures (conditionals, loops) are translated to appropriate
  * branch structures</li>
  * <li>Expressions are translated to their corresponding LiSA statement
  * types</li>
  * </ul>
- * <p>
  *
- * @see it.unipr.reg.antlr.RegParser
- * @see it.unipr.reg.antlr.RegLexer
- * 
  * @author <a href="mailto:vincenzo.arceri@unipr.it">Vincenzo Arceri</a>
  * @author <a href="mailto:francesco.marastoni_02@studenti.univr.it">Francesco
  *             Marastoni</a>
  * @author <a href="mailto:amos.loverde@studenti.univr.it">Amos Lo Verde</a>
+ *
+ * @see it.unipr.reg.antlr.RegParser
+ * @see it.unipr.reg.antlr.RegLexer
  */
 public class RegLiSAFrontend extends RegParserBaseVisitor<Object> {
 

@@ -29,6 +29,13 @@ public class ReluExpression
 		extends
 		it.unive.lisa.program.cfg.statement.UnaryExpression {
 
+	/**
+	 * Builds the ReLU.
+	 *
+	 * @param cfg      the cfg containing the expression
+	 * @param location the location of the expression
+	 * @param arg      the argument
+	 */
 	public ReluExpression(CFG cfg, CodeLocation location, Expression arg) {
 		super(cfg, location, "ReLu", arg);
 	}
