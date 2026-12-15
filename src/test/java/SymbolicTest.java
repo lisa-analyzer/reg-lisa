@@ -31,6 +31,24 @@ public class SymbolicTest extends RegLiSAAnalysisExecutor {
 		return conf;
 	}
 
+	private static CronConfiguration reducedSignConf(String subDir, boolean generateCfg) {
+		CronConfiguration conf = new CronConfiguration();
+		conf.testDir = "symbolic/" + subDir;
+		conf.programFile = "example.reg";
+		conf.analysis = new SimpleAbstractDomain<>(new MonolithicHeap(), CombinationDomain.forReducedSign(),
+				new InferredTypes());
+
+		conf.outputs.add(new JSONReportDumper());
+		conf.outputs.add(new JSONResults<>());
+		conf.useWideningPoints = false;
+		conf.compareWithOptimization = false;
+		if (generateCfg)
+			conf.outputs.add(new HtmlResults<>(true));
+		conf.callGraph = new RTACallGraph();
+		conf.interproceduralAnalysis = new ModularWorstCaseAnalysis<>();
+		return conf;
+	}
+
 	private static CronConfiguration intvConf(String subDir, boolean generateCfg) {
 		CronConfiguration conf = new CronConfiguration();
 		conf.testDir = "symbolic/" + subDir;
@@ -191,6 +209,18 @@ public class SymbolicTest extends RegLiSAAnalysisExecutor {
 	@Test
 	public void testNN() throws AnalysisSetupException, IOException {
 		CronConfiguration conf = intvConf("NN", false);
+		perform(conf);
+	}
+
+	@Test
+	public void testSigns() throws AnalysisSetupException, IOException {
+		CronConfiguration conf = reducedSignConf("signs", false);
+		perform(conf);
+	}
+
+	@Test
+	public void testSwap() throws AnalysisSetupException, IOException {
+		CronConfiguration conf = intvConf("swap", false);
 		perform(conf);
 	}
 }

@@ -22,7 +22,7 @@ import java.util.WeakHashMap;
  *
  * @author <a href="mailto:vincenzo.arceri@unipr.it">Vincenzo Arceri</a>
  */
-final class LoopHeads {
+public final class LoopHeads {
 
 	private static final Map<CFG, Set<Statement>> CACHE = Collections.synchronizedMap(new WeakHashMap<>());
 
@@ -37,7 +37,7 @@ final class LoopHeads {
 	 *
 	 * @return whether {@code st} is a loop head
 	 */
-	static boolean isLoopHead(Statement st) {
+	public static boolean isLoopHead(Statement st) {
 		CFG cfg = st.getCFG();
 		if (cfg == null || cfg.getIngoingEdges(st).size() < 2)
 			return false;

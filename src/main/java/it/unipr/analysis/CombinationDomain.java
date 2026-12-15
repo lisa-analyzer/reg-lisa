@@ -76,6 +76,17 @@ public class CombinationDomain<V extends Lattice<V>> implements ValueDomain<Comb
 	private final int maxIterates;
 
 	/**
+	 * Whether large-statements are executed symbolically (the abstract
+	 * semantics {@code ⦇·⦈♯} on large-statements). If {@code false}, each
+	 * statement is a large-statement by itself, and the abstraction is computed
+	 * after each statement: this is the standard abstract semantics of regular
+	 * commands {@code ⦇·⦈♭}, where {@code ⦇e⦈♭a = α(⦇e⦈γ(a))} for each basic
+	 * expression {@code e}, and {@code ⊕} and {@code *} are interpreted as in
+	 * {@code ⦇·⦈♯} (see {@link #standard()}).
+	 */
+	private final boolean largeStatements;
+
+	/**
 	 * Builds a combination domain with the given value-analysis domain and
 	 * expression evaluator.
 	 *
@@ -105,9 +116,33 @@ public class CombinationDomain<V extends Lattice<V>> implements ValueDomain<Comb
 			BaseNonRelationalValueDomain<V> domain,
 			CombinationDomainLattice.ExpressionEvaluator<V> evaluator,
 			int maxIterates) {
+		this(domain, evaluator, maxIterates, true);
+	}
+
+	private CombinationDomain(
+			BaseNonRelationalValueDomain<V> domain,
+			CombinationDomainLattice.ExpressionEvaluator<V> evaluator,
+			int maxIterates,
+			boolean largeStatements) {
 		this.domain = domain;
 		this.evaluator = evaluator;
 		this.maxIterates = Math.max(0, maxIterates);
+		this.largeStatements = largeStatements;
+	}
+
+	/**
+	 * Yields the standard abstract semantics of regular commands on the same
+	 * value domain, i.e., {@code ⦇·⦈♭}, where each statement is abstracted on
+	 * its own: {@code ⦇e⦈♭a = α(⦇e⦈γ(a))} for each basic expression {@code e},
+	 * {@code ⦇c1 ⊕ c2⦈♭a = ⦇c1⦈♭a ⊔ ⦇c2⦈♭a}, and {@code ⦇(c)*⦈♭a = ⊔{(⦇c⦈♭)^n a
+	 * | n ∈ ℕ}}. It is computed as this domain, where each statement is a
+	 * large-statement by itself, and it is the baseline the abstract semantics
+	 * on large-statements improves on.
+	 *
+	 * @return the domain computing the standard abstract semantics
+	 */
+	public CombinationDomain<V> standard() {
+		return new CombinationDomain<>(domain, evaluator, maxIterates, false);
 	}
 
 	// -----------------------------------------------------------------------
@@ -133,6 +168,16 @@ public class CombinationDomain<V extends Lattice<V>> implements ValueDomain<Comb
 	 */
 	public static CombinationDomain<SignLattice> forSign(int maxIterates) {
 		return new CombinationDomain<>(new SignDomain(), CombinationDomainLattice.signEvaluator(), maxIterates);
+	}
+
+	/**
+	 * Returns a {@link CombinationDomain} backed by the reduced sign domain
+	 * {@code {⊤, 0+, -, ⊥}} (see {@link ReducedSignDomain}).
+	 *
+	 * @return the reduced-sign-based combination domain
+	 */
+	public static CombinationDomain<ReducedSignLattice> forReducedSign() {
+		return new CombinationDomain<>(new ReducedSignDomain(), ReducedSignDomain.evaluator());
 	}
 
 	/**
@@ -415,7 +460,8 @@ public class CombinationDomain<V extends Lattice<V>> implements ValueDomain<Comb
 			return state.mapIterates(iterate -> assign(iterate, id, expression, pp, oracle));
 		if (state.isBottom())
 			return state;
-		SymbolicDomainLattice in = startsLargeStatement(pp) ? state.getSymbolic().top() : state.getSymbolic();
+		SymbolicDomainLattice in = !largeStatements || startsLargeStatement(pp) ? state.getSymbolic().top()
+				: state.getSymbolic();
 		ValueEnvironment<V> entry = in.isTop() ? state.getEnv() : state.getEntryEnv();
 		SymbolicDomainLattice out = new SymbolicAbstractDomain().assign(in, id, expression, pp, oracle);
 		ValueEnvironment<V> env = abstraction(out, entry, pp, oracle);
@@ -565,7 +611,7 @@ public class CombinationDomain<V extends Lattice<V>> implements ValueDomain<Comb
 		if (state.isBottom())
 			return state;
 		ValueExpression guard = GuardNormalizer.toNegationNormalForm(expression);
-		SymbolicDomainLattice in = state.getSymbolic();
+		SymbolicDomainLattice in = largeStatements ? state.getSymbolic() : state.getSymbolic().top();
 		ValueEnvironment<V> entry = in.isTop() ? state.getEnv() : state.getEntryEnv();
 		SymbolicDomainLattice out = new SymbolicAbstractDomain().assume(in, guard, src, dest, oracle);
 		if (out.isBottom())
