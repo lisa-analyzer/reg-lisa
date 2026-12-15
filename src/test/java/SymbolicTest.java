@@ -1,5 +1,4 @@
 import it.unipr.analysis.CombinationDomain;
-import it.unipr.frontend.reg.RegLiSAFrontend;
 import it.unive.lisa.AnalysisSetupException;
 import it.unive.lisa.analysis.SimpleAbstractDomain;
 import it.unive.lisa.analysis.heap.MonolithicHeap;
@@ -166,6 +165,18 @@ public class SymbolicTest extends RegLiSAAnalysisExecutor {
 	}
 
 	@Test
+	public void testSymbolic19() throws AnalysisSetupException, IOException {
+		CronConfiguration conf = signConf("test19", false);
+		perform(conf);
+	}
+
+	@Test
+	public void testSymbolic20() throws AnalysisSetupException, IOException {
+		CronConfiguration conf = intvConf("test20", false);
+		perform(conf);
+	}
+
+	@Test
 	public void testRelu() throws AnalysisSetupException, IOException {
 		CronConfiguration conf = intvConf("relu", false);
 		perform(conf);
@@ -173,12 +184,7 @@ public class SymbolicTest extends RegLiSAAnalysisExecutor {
 
 	@Test
 	public void testNN() throws AnalysisSetupException, IOException {
-		RegLiSAFrontend.setKleeneUnrolling(3);
-		try {
-			CronConfiguration conf = intvConf("NN", false);
-			perform(conf);
-		} finally {
-			RegLiSAFrontend.setKleeneUnrolling(0);
-		}
+		CronConfiguration conf = intvConf("NN", false);
+		perform(conf);
 	}
 }

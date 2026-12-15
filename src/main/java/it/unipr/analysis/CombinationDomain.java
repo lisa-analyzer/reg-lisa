@@ -5,29 +5,50 @@ import it.unive.lisa.analysis.SemanticException;
 import it.unive.lisa.analysis.SemanticOracle;
 import it.unive.lisa.analysis.nonrelational.value.BaseNonRelationalValueDomain;
 import it.unive.lisa.analysis.nonrelational.value.ValueEnvironment;
-import it.unive.lisa.analysis.numeric.Sign;
 import it.unive.lisa.analysis.value.ValueDomain;
 import it.unive.lisa.lattices.Satisfiability;
 import it.unive.lisa.lattices.numeric.SignLattice;
 import it.unive.lisa.program.cfg.ProgramPoint;
+import it.unive.lisa.program.cfg.edge.Edge;
+import it.unive.lisa.program.cfg.edge.FalseEdge;
+import it.unive.lisa.program.cfg.edge.TrueEdge;
 import it.unive.lisa.program.cfg.statement.Ret;
 import it.unive.lisa.program.cfg.statement.Statement;
 import it.unive.lisa.symbolic.SymbolicExpression;
 import it.unive.lisa.symbolic.value.BinaryExpression;
 import it.unive.lisa.symbolic.value.Constant;
 import it.unive.lisa.symbolic.value.Identifier;
+import it.unive.lisa.symbolic.value.UnaryExpression;
 import it.unive.lisa.symbolic.value.ValueExpression;
 import it.unive.lisa.symbolic.value.Variable;
 import it.unive.lisa.symbolic.value.operator.ComparisonOperator;
+import it.unive.lisa.symbolic.value.operator.binary.BinaryOperator;
 import it.unive.lisa.symbolic.value.operator.binary.ComparisonLe;
+import it.unive.lisa.symbolic.value.operator.binary.LogicalAnd;
+import it.unive.lisa.symbolic.value.operator.binary.LogicalOr;
 import it.unive.lisa.symbolic.value.operator.binary.NumericMax;
 import it.unive.lisa.type.Untyped;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 
 /**
  * A combination domain that pairs a {@link SymbolicAbstractDomain} with any
- * non-relational value analysis ({@link ValueEnvironment}{@code <V>}), using
- * the symbolic component to <em>refine</em> the value environment rather than
- * running the two analyses fully independently in parallel.
+ * non-relational value analysis ({@link ValueEnvironment}{@code <V>}),
+ * implementing the abstract semantics of regular commands where
+ * large-statements are executed symbolically. A large-statement is a maximal
+ * sequence of {@code skip}, assignments and guards not containing {@code ⊕} or
+ * {@code *}: it is executed symbolically from {@code s_ι = ⟨true, [x ↦ x]⟩},
+ * and its abstract semantics on the abstract state {@code a} at its beginning
+ * (the <em>entry environment</em>) is the abstraction of the resulting symbolic
+ * state {@code ⟨s_b, s_e⟩}, i.e., {@code α{[x ↦ ⦇s_e(x)⦈σ] | σ ∈ γ(a), ⦇s_b⦈σ =
+ * true}} (see {@link #abstraction}). The abstract semantics of {@code c1 ⊕ c2}
+ * is the join of the ones of its branches, and the one of {@code (c)*} is the
+ * join of its iterates (see {@link #assume}).
  * <p>
  * Use {@link #forSign()} to obtain a sign-analysis instance and
  * {@link #forInterval()} for an interval-analysis instance.
@@ -42,19 +63,51 @@ public class CombinationDomain<V extends Lattice<V>> implements ValueDomain<Comb
 	private final CombinationDomainLattice.ExpressionEvaluator<V> evaluator;
 
 	/**
+	 * The default value of {@link #maxIterates}.
+	 */
+	public static final int DEFAULT_MAX_ITERATES = 10;
+
+	/**
+	 * The number of iterates of each loop that are kept apart (see
+	 * {@link CombinationDomainLattice#shiftIterates}): the iterates after
+	 * {@code maxIterates} iterations are joined, and the standard loop fixpoint
+	 * is computed from them.
+	 */
+	private final int maxIterates;
+
+	/**
 	 * Builds a combination domain with the given value-analysis domain and
 	 * expression evaluator.
 	 *
 	 * @param domain    the non-relational value domain used for
 	 *                      {@code satisfies} and {@code assume}
 	 * @param evaluator the strategy for deriving abstract values from symbolic
-	 *                      expressions (used for environment refinement)
+	 *                      expressions
 	 */
 	public CombinationDomain(
 			BaseNonRelationalValueDomain<V> domain,
 			CombinationDomainLattice.ExpressionEvaluator<V> evaluator) {
+		this(domain, evaluator, DEFAULT_MAX_ITERATES);
+	}
+
+	/**
+	 * Builds a combination domain with the given value-analysis domain,
+	 * expression evaluator, and number of iterates of each loop kept apart.
+	 *
+	 * @param domain      the non-relational value domain used for
+	 *                        {@code satisfies} and {@code assume}
+	 * @param evaluator   the strategy for deriving abstract values from
+	 *                        symbolic expressions
+	 * @param maxIterates the number of iterates of each loop that are kept
+	 *                        apart before computing the standard loop fixpoint
+	 */
+	public CombinationDomain(
+			BaseNonRelationalValueDomain<V> domain,
+			CombinationDomainLattice.ExpressionEvaluator<V> evaluator,
+			int maxIterates) {
 		this.domain = domain;
 		this.evaluator = evaluator;
+		this.maxIterates = Math.max(0, maxIterates);
 	}
 
 	// -----------------------------------------------------------------------
@@ -67,7 +120,19 @@ public class CombinationDomain<V extends Lattice<V>> implements ValueDomain<Comb
 	 * @return the sign-based combination domain
 	 */
 	public static CombinationDomain<SignLattice> forSign() {
-		return new CombinationDomain<>(new Sign(), CombinationDomainLattice.signEvaluator());
+		return new CombinationDomain<>(new SignDomain(), CombinationDomainLattice.signEvaluator());
+	}
+
+	/**
+	 * Returns a {@link CombinationDomain} backed by sign analysis, keeping
+	 * apart the first {@code maxIterates} iterates of each loop.
+	 *
+	 * @param maxIterates the number of iterates of each loop kept apart
+	 *
+	 * @return the sign-based combination domain
+	 */
+	public static CombinationDomain<SignLattice> forSign(int maxIterates) {
+		return new CombinationDomain<>(new SignDomain(), CombinationDomainLattice.signEvaluator(), maxIterates);
 	}
 
 	/**
@@ -81,6 +146,19 @@ public class CombinationDomain<V extends Lattice<V>> implements ValueDomain<Comb
 		return new CombinationDomain<>(new DecimalDomain(), CombinationDomainLattice.intervalEvaluator());
 	}
 
+	/**
+	 * Returns a {@link CombinationDomain} backed by decimal interval analysis,
+	 * keeping apart the first {@code maxIterates} iterates of each loop.
+	 *
+	 * @param maxIterates the number of iterates of each loop kept apart
+	 *
+	 * @return the decimal-interval-based combination domain
+	 */
+	public static CombinationDomain<DecimalInterval> forInterval(int maxIterates) {
+		return new CombinationDomain<>(new DecimalDomain(), CombinationDomainLattice.intervalEvaluator(),
+				maxIterates);
+	}
+
 	// -----------------------------------------------------------------------
 	// Helpers
 	// -----------------------------------------------------------------------
@@ -91,29 +169,155 @@ public class CombinationDomain<V extends Lattice<V>> implements ValueDomain<Comb
 	}
 
 	/**
-	 * Abstracts the symbolic state of the current large-statement: for each
-	 * variable, its symbolic expression (over the values at block entry) is
-	 * abstracted on {@code entry}, the value environment at the entry of the
-	 * large-statement, and the result overrides the binding in {@code base}.
-	 * This is where the bca of the large-statement is computed: before the
-	 * evaluation, see {@link #prepareForAbstraction}.
+	 * Abstracts the symbolic state {@code ⟨s_b, s_e⟩} of the current
+	 * large-statement, executed from the abstract state {@code entry} at its
+	 * entry, i.e., computes (an over-approximation of) {@code bca(⦇⟨s_b, s_e⟩⦈)
+	 * entry = α{[x ↦ ⦇s_e(x)⦈σ] | σ ∈ γ(entry), ⦇s_b⦈σ = true}}:
+	 * <ol>
+	 * <li>the path condition {@code s_b} is assumed on {@code entry} (see
+	 * {@link #assumePathCondition}), approximating {@code α{σ ∈ γ(entry) |
+	 * ⦇s_b⦈σ = true}};</li>
+	 * <li>the symbolic expression {@code s_e(x)} of each variable assigned in
+	 * the large-statement is evaluated on the result (see
+	 * {@link #prepareForAbstraction}), while the other variables, mapped to
+	 * themselves by {@code s_e}, keep their value.</li>
+	 * </ol>
+	 * The symbolic top element stands for the initial symbolic state
+	 * {@code s_ι = ⟨true, [x ↦ x]⟩}, whose abstraction is {@code entry}.
 	 */
-	private ValueEnvironment<V> refine(
-			SymbolicDomainLattice symbolic, ValueEnvironment<V> entry, ValueEnvironment<V> base,
-			ProgramPoint pp, SemanticOracle oracle)
-			throws SemanticException {
-		if (symbolic.isTop() || symbolic.isBottom())
-			return base;
+	private ValueEnvironment<V> abstraction(SymbolicDomainLattice symbolic, ValueEnvironment<V> entry,
+			ProgramPoint pp, SemanticOracle oracle) throws SemanticException {
+		if (symbolic.isBottom())
+			return entry.bottom();
+		if (symbolic.isTop())
+			return entry;
+		ValueEnvironment<V> filtered = assumePathCondition(symbolic, entry, pp, oracle);
+		if (filtered.isBottom())
+			return filtered;
 		SymbolicAbstractDomain simplifier = new SymbolicAbstractDomain();
-		ValueEnvironment<V> result = base;
+		ValueEnvironment<V> result = filtered.forgetIdentifiersIf(id -> id instanceof SymbolicVariable, pp);
 		for (Identifier id : symbolic.getKeys()) {
 			SymbolicExpression expr = symbolic.getSymbolicExpression(id);
 			if (expr == null)
 				continue;
-			SymbolicExpression prepared = prepareForAbstraction(expr, entry, symbolic, simplifier, pp, oracle);
-			result = result.putState(id, evaluator.evaluate(prepared, entry, symbolic));
+			SymbolicExpression prepared = prepareForAbstraction(expr, filtered, symbolic, simplifier, pp, oracle);
+			result = result.putState(id, evaluator.evaluate(prepared, filtered, symbolic));
 		}
 		return result;
+	}
+
+	/**
+	 * Assumes the path condition of {@code symbolic} on {@code entry}. The
+	 * symbolic inputs occurring in the path condition are first added to the
+	 * environment, with the value derived by the evaluator (e.g.,
+	 * {@code [0, 1]} for {@code inputIntv()}), so that the path condition can
+	 * refine them as well: the evaluators use these values in place of the
+	 * default ones. Each conjunct is then assumed in turn (see
+	 * {@link #assumeAtom}), repeating until the environment is stable (local
+	 * iterations, bounded by {@link #PATH_CONDITION_ITERATIONS}).
+	 */
+	private ValueEnvironment<V> assumePathCondition(SymbolicDomainLattice symbolic, ValueEnvironment<V> entry,
+			ProgramPoint pp, SemanticOracle oracle) throws SemanticException {
+		if (entry.isBottom())
+			return entry;
+		List<SymbolicExpression> atoms = new ArrayList<>();
+		conjuncts(symbolic.getPathCondition(), atoms);
+		ValueEnvironment<V> result = entry;
+		for (SymbolicVariable in : inputsOf(symbolic.getPathCondition()))
+			if (!result.knowsIdentifier(in))
+				result = result.putState(in, evaluator.evaluate(in, entry, symbolic));
+
+		for (int i = 0; i < PATH_CONDITION_ITERATIONS; i++) {
+			ValueEnvironment<V> previous = result;
+			for (SymbolicExpression atom : atoms) {
+				result = assumeAtom(result, atom, pp, oracle);
+				if (result.isBottom())
+					return result;
+			}
+			if (result.equals(previous))
+				break;
+		}
+		return result;
+	}
+
+	/**
+	 * Maximum number of passes over the path condition in
+	 * {@link #assumePathCondition}.
+	 */
+	private static final int PATH_CONDITION_ITERATIONS = 3;
+
+	private static void conjuncts(SymbolicExpression expr, List<SymbolicExpression> out) {
+		if (expr instanceof BinaryExpression && ((BinaryExpression) expr).getOperator() == LogicalAnd.INSTANCE) {
+			conjuncts(((BinaryExpression) expr).getLeft(), out);
+			conjuncts(((BinaryExpression) expr).getRight(), out);
+		} else if (!(expr instanceof Constant && Boolean.TRUE.equals(((Constant) expr).getValue())))
+			out.add(expr);
+	}
+
+	private static Set<SymbolicVariable> inputsOf(SymbolicExpression expr) {
+		Set<SymbolicVariable> result = new LinkedHashSet<>();
+		collectInputs(expr, result);
+		return result;
+	}
+
+	private static void collectInputs(SymbolicExpression expr, Set<SymbolicVariable> out) {
+		if (expr instanceof SymbolicVariable)
+			out.add((SymbolicVariable) expr);
+		else if (expr instanceof BinaryExpression) {
+			collectInputs(((BinaryExpression) expr).getLeft(), out);
+			collectInputs(((BinaryExpression) expr).getRight(), out);
+		} else if (expr instanceof UnaryExpression)
+			collectInputs(((UnaryExpression) expr).getExpression(), out);
+	}
+
+	/**
+	 * Assumes the guard {@code atom}, in negation normal form, on {@code env}.
+	 * Conjunctions and disjunctions are handled compositionally. Each
+	 * comparison is assumed as it is and, when both of its sides are linear,
+	 * also after being solved for each of its variables:
+	 * {@code c * v + rest op 0} is assumed as {@code v op -rest / c} (with
+	 * {@code op} reversed when {@code c < 0}), since the value domain only
+	 * refines a variable occurring alone on one side of a comparison.
+	 */
+	private ValueEnvironment<V> assumeAtom(ValueEnvironment<V> env, SymbolicExpression atom, ProgramPoint pp,
+			SemanticOracle oracle) throws SemanticException {
+		if (env.isBottom() || !(atom instanceof ValueExpression))
+			return env;
+		if (atom instanceof BinaryExpression) {
+			BinaryExpression bin = (BinaryExpression) atom;
+			BinaryOperator op = bin.getOperator();
+			if (op == LogicalAnd.INSTANCE)
+				return assumeAtom(assumeAtom(env, bin.getLeft(), pp, oracle), bin.getRight(), pp, oracle);
+			if (op == LogicalOr.INSTANCE)
+				return assumeAtom(env, bin.getLeft(), pp, oracle).lub(assumeAtom(env, bin.getRight(), pp, oracle));
+			if (op instanceof ComparisonOperator) {
+				ValueEnvironment<V> result = domain.assume(env, bin, pp, pp, oracle);
+				SymbolicAbstractDomain linearizer = new SymbolicAbstractDomain();
+				Optional<LinearCombination> left = linearizer.toLinearCombination(bin.getLeft());
+				Optional<LinearCombination> right = linearizer.toLinearCombination(bin.getRight());
+				if (left.isEmpty() || right.isEmpty())
+					return result;
+				LinearCombination lin = left.get().sub(right.get());
+				if (lin.coefficients.size() < 2 && bin.getLeft() instanceof Variable)
+					// already of the form v op k
+					return result;
+				for (Map.Entry<Variable, Float> term : lin.coefficients.entrySet()) {
+					if (result.isBottom())
+						return result;
+					Variable v = term.getKey();
+					float c = term.getValue();
+					LinearCombination rest = lin.sub(LinearCombination.ofVariable(v).scale(c));
+					SymbolicExpression bound = rest.scale(-1).divideBy(c).toExpression(Untyped.INSTANCE,
+							atom.getCodeLocation());
+					BinaryOperator solved = c > 0 ? op : GuardNormalizer.swapOperands(op);
+					result = domain.assume(result,
+							new BinaryExpression(Untyped.INSTANCE, v, bound, solved, atom.getCodeLocation()), pp, pp,
+							oracle);
+				}
+				return result;
+			}
+		}
+		return domain.assume(env, (ValueExpression) atom, pp, pp, oracle);
 	}
 
 	/**
@@ -185,30 +389,39 @@ public class CombinationDomain<V extends Lattice<V>> implements ValueDomain<Comb
 	@Override
 	public Satisfiability satisfies(CombinationDomainLattice<V> state, ValueExpression expression,
 			ProgramPoint pp, SemanticOracle oracle) throws SemanticException {
-		return new SymbolicAbstractDomain().satisfies(state.getSymbolic(), expression, pp, oracle)
-				.and(domain.satisfies(state.getEnv(), expression, pp, oracle));
+		Satisfiability result = null;
+		for (CombinationDomainLattice<V> iterate : state.getIterates().values()) {
+			Satisfiability sat = new SymbolicAbstractDomain().satisfies(iterate.getSymbolic(), expression, pp, oracle)
+					.and(domain.satisfies(iterate.getEnv(), expression, pp, oracle));
+			result = result == null ? sat : result.lub(sat);
+		}
+		return result;
 	}
 
 	/**
-	 * Handles an assignment {@code id := expression}. The symbolic component is
-	 * updated with the evaluated symbolic expression; at a loop join point the
-	 * pre-loop symbolic state is discarded (reset to top) so that loop-carried
-	 * symbolic expressions do not accumulate. The value environment is then
-	 * refined using the new symbolic state.
+	 * Handles an assignment {@code id := expression}, following the symbolic
+	 * semantics of large-statements:
+	 * {@code ⦇x := a⦈⟨s_b, s_e⟩ = ⟨s_b, s_e[x ↦ ⦇a⦈⟨s_b, s_e⟩]⟩}. The value
+	 * environment is the abstraction of the resulting symbolic state from the
+	 * environment at the entry of the large-statement (see
+	 * {@link #abstraction}). A symbolic top element means that a new
+	 * large-statement starts here, and the current environment becomes its
+	 * entry environment.
 	 */
 	@Override
 	public CombinationDomainLattice<V> assign(CombinationDomainLattice<V> state, Identifier id,
 			ValueExpression expression, ProgramPoint pp, SemanticOracle oracle) throws SemanticException {
-		boolean isJoinPoint = pp.getCFG().getIngoingEdges((Statement) pp).size() > 1;
-
-		SymbolicDomainLattice in = isJoinPoint ? state.getSymbolic().top() : state.getSymbolic();
-		// a top symbolic state means that a new large-statement starts here:
-		// the current environment becomes the block-entry environment
+		if (state.isPartitioned())
+			return state.mapIterates(iterate -> assign(iterate, id, expression, pp, oracle));
+		if (state.isBottom())
+			return state;
+		SymbolicDomainLattice in = startsLargeStatement(pp) ? state.getSymbolic().top() : state.getSymbolic();
 		ValueEnvironment<V> entry = in.isTop() ? state.getEnv() : state.getEntryEnv();
-
-		SymbolicDomainLattice rst = new SymbolicAbstractDomain().assign(in, id, expression, pp, oracle);
-		ValueEnvironment<V> sign = refine(rst, entry, state.getEnv(), pp, oracle);
-		return newLattice(rst, sign, entry);
+		SymbolicDomainLattice out = new SymbolicAbstractDomain().assign(in, id, expression, pp, oracle);
+		ValueEnvironment<V> env = abstraction(out, entry, pp, oracle);
+		if (env.isBottom())
+			return state.bottom();
+		return newLattice(out, env, entry);
 	}
 
 	private static boolean isZero(SymbolicExpression e) {
@@ -218,61 +431,135 @@ public class CombinationDomain<V extends Lattice<V>> implements ValueDomain<Comb
 
 	/**
 	 * Advances the abstract state past {@code expression} without an
-	 * assignment.
+	 * assignment. Large-statements are the maximal sequences of {@code skip},
+	 * assignments and guards not containing {@code ⊕} or {@code *}: the current
+	 * large-statement ends, and its abstraction becomes the entry environment
+	 * of a new one,
 	 * <ul>
-	 * <li>At a {@link Ret} statement: refines the value environment from the
-	 * current symbolic state (unless the program point is a join point, in
-	 * which case refinement is skipped), then resets the symbolic component to
-	 * top.</li>
-	 * <li>At a join point with a non-guard expression: resets the symbolic
-	 * component to top, preserving the value environment.</li>
-	 * <li>At a guard expression (comparison): refines the value environment
-	 * from the symbolic state and resets the symbolic component to top.</li>
-	 * <li>Otherwise: the state is returned unchanged.</li>
+	 * <li>at the statements where a new large-statement starts (see
+	 * {@link #startsLargeStatement});</li>
+	 * <li>at the guards of the control flow graph with more than one successor
+	 * that is not a {@link Ret}, i.e., the heads of the Kleene stars: their
+	 * outgoing edges start new large-statements with the guard or its negation
+	 * (see {@link #assume});</li>
+	 * <li>at {@link Ret} statements.</li>
 	 * </ul>
+	 * A guard {@code (b ?)} has a single successor that is not a {@link Ret},
+	 * since its false branch reaches a {@link Ret}: it belongs to the current
+	 * large-statement (see {@link #assume}). Otherwise, the state is returned
+	 * unchanged.
 	 */
 	@Override
 	public CombinationDomainLattice<V> smallStepSemantics(CombinationDomainLattice<V> state,
 			ValueExpression expression, ProgramPoint pp, SemanticOracle oracle) throws SemanticException {
-
-		boolean isGuard = expression instanceof BinaryExpression
-				&& ((BinaryExpression) expression).getOperator() instanceof ComparisonOperator;
-
-		boolean isJoinPoint = pp.getCFG().getIngoingEdges((Statement) pp).size() > 1;
-
-		if (pp instanceof Ret) {
-			if (isJoinPoint) {
-				return newLattice(state.getSymbolic().top(), state.getEnv(), state.getEnv());
-			} else {
-				// the value environment is already refined after each
-				// assignment
-				return newLattice(state.getSymbolic().top(), state.getEnv(), state.getEnv());
-			}
-		}
-
-		if (isJoinPoint && !isGuard) {
+		if (state.isPartitioned())
+			return state.mapIterates(iterate -> smallStepSemantics(iterate, expression, pp, oracle));
+		if (pp instanceof Ret || startsLargeStatement(pp) || isBranchingGuard(pp))
 			return newLattice(state.getSymbolic().top(), state.getEnv(), state.getEnv());
-		} else if (!isGuard) {
-			return state;
-		} else {
-			// the value environment is already refined after each assignment
-			return newLattice(state.getSymbolic().top(), state.getEnv(), state.getEnv());
-		}
+		return state;
 	}
 
 	/**
-	 * Assumes that {@code expression} holds, refining the value environment by
-	 * first applying symbolic refinement and then delegating to the underlying
-	 * value domain's {@code assume}. The symbolic component is reset to top
-	 * afterward.
+	 * Yields {@code true} if a new large-statement starts at {@code pp}, i.e.,
+	 * if {@code pp} is a join point (it has more than one predecessor: the end
+	 * of a {@code ⊕} or the head of a {@code *}), or the first statement of a
+	 * branch of a {@code ⊕}. Since LiSA removes the no-op statements of the
+	 * control flow graph, the latter is recognized as the only successor of a
+	 * statement with more than one unconditional outgoing edge (towards
+	 * statements that are not {@link Ret}).
+	 */
+	private static boolean startsLargeStatement(ProgramPoint pp) {
+		if (!(pp instanceof Statement))
+			return false;
+		Collection<Edge> ingoing = pp.getCFG().getIngoingEdges((Statement) pp);
+		if (ingoing.size() > 1)
+			return true;
+		if (ingoing.size() == 1) {
+			Edge in = ingoing.iterator().next();
+			Collection<Edge> siblings = pp.getCFG().getOutgoingEdges(in.getSource());
+			return in.isUnconditional() && siblings.stream().allMatch(Edge::isUnconditional)
+					&& liveSuccessors(siblings) > 1;
+		}
+		return false;
+	}
+
+	/**
+	 * Yields {@code true} if {@code pp} is a guard of the control flow graph
+	 * with more than one successor that is not a {@link Ret}.
+	 */
+	private static boolean isBranchingGuard(ProgramPoint pp) {
+		if (!(pp instanceof Statement))
+			return false;
+		Collection<Edge> outgoing = pp.getCFG().getOutgoingEdges((Statement) pp);
+		return outgoing.stream().anyMatch(e -> !e.isUnconditional()) && liveSuccessors(outgoing) > 1;
+	}
+
+	private static long liveSuccessors(Collection<Edge> edges) {
+		return edges.stream().filter(e -> !(e.getDestination() instanceof Ret)).count();
+	}
+
+	/**
+	 * Yields {@code true} if {@code pp} is the head of a loop, i.e., the guard
+	 * of a Kleene star (see {@link LoopHeads}).
+	 */
+	private static boolean isLoopHead(ProgramPoint pp) {
+		return pp instanceof Statement && LoopHeads.isLoopHead((Statement) pp);
+	}
+
+	/**
+	 * Assumes that the guard {@code expression} holds, following the symbolic
+	 * semantics of large-statements:
+	 * {@code ⦇b?⦈⟨s_b, s_e⟩ = ⟨s_b ∧ ⦇b⦈⟨s_b, s_e⟩, s_e⟩} (see
+	 * {@link SymbolicAbstractDomain#assume}). The guard, put in negation normal
+	 * form (see {@link GuardNormalizer}), is evaluated in the current symbolic
+	 * state and conjoined to the path condition; the value environment is the
+	 * abstraction of the resulting symbolic state from the environment at the
+	 * entry of the large-statement (see {@link #abstraction}). If the path
+	 * condition is contradictory, or its abstraction is bottom, the result is
+	 * bottom.
+	 * <p>
+	 * The guard of a Kleene star {@code (b ?; c)*} is the head of a loop of the
+	 * control flow graph, whose outgoing edges assume {@code b} (towards the
+	 * loop body) and {@code !b} (towards the loop exit). Since the abstract
+	 * semantics of the Kleene star is the join of its iterates, {@code ⊔{(⦇b?;
+	 * c⦈)^n a | n ∈ ℕ}}, the iterates are not joined at the loop head (see
+	 * {@link CombinationDomainLattice#getIterates}): entering the loop body
+	 * starts a new iteration of each iterate (see
+	 * {@link CombinationDomainLattice#shiftIterates}), and exiting the loop
+	 * joins them (see {@link CombinationDomainLattice#joinIterates}) before
+	 * assuming {@code !b}.
 	 */
 	@Override
 	public CombinationDomainLattice<V> assume(CombinationDomainLattice<V> state,
 			ValueExpression expression, ProgramPoint src, ProgramPoint dest, SemanticOracle oracle)
 			throws SemanticException {
-		// the value environment is already refined after each assignment
-		ValueEnvironment<V> assumed = domain.assume(state.getEnv(), expression, src, dest, oracle);
-		return newLattice(state.getSymbolic().top(), assumed, assumed);
+		if (isLoopHead(src) && dest instanceof Statement) {
+			Edge edge = src.getCFG().getEdgeConnecting((Statement) src, (Statement) dest);
+			if (edge instanceof TrueEdge)
+				state = state.shiftIterates(maxIterates);
+			else if (edge instanceof FalseEdge)
+				state = state.joinIterates();
+		}
+		if (state.isPartitioned())
+			return state.mapIterates(iterate -> assumeGuard(iterate, expression, src, dest, oracle));
+		return assumeGuard(state, expression, src, dest, oracle);
+	}
+
+	private CombinationDomainLattice<V> assumeGuard(CombinationDomainLattice<V> state,
+			ValueExpression expression, ProgramPoint src, ProgramPoint dest, SemanticOracle oracle)
+			throws SemanticException {
+		if (state.isBottom())
+			return state;
+		ValueExpression guard = GuardNormalizer.toNegationNormalForm(expression);
+		SymbolicDomainLattice in = state.getSymbolic();
+		ValueEnvironment<V> entry = in.isTop() ? state.getEnv() : state.getEntryEnv();
+		SymbolicDomainLattice out = new SymbolicAbstractDomain().assume(in, guard, src, dest, oracle);
+		if (out.isBottom())
+			return state.bottom();
+		ValueEnvironment<V> env = abstraction(out, entry, src, oracle);
+		if (env.isBottom())
+			return state.bottom();
+		return newLattice(out, env, entry);
 	}
 
 	/**

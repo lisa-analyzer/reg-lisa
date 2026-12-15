@@ -14,6 +14,7 @@ import it.unive.lisa.symbolic.value.Constant;
 import it.unive.lisa.symbolic.value.Identifier;
 import it.unive.lisa.symbolic.value.Variable;
 import it.unive.lisa.symbolic.value.operator.binary.BinaryOperator;
+import it.unive.lisa.symbolic.value.operator.binary.ComparisonEq;
 import it.unive.lisa.symbolic.value.operator.binary.ComparisonGe;
 import it.unive.lisa.symbolic.value.operator.binary.ComparisonGt;
 import it.unive.lisa.symbolic.value.operator.binary.ComparisonLe;
@@ -243,13 +244,19 @@ public class SymbolicDomainLattice implements ValueLattice<SymbolicDomainLattice
 
 	/**
 	 * Returns {@code true} if this element is the top of the symbolic domain,
-	 * i.e., the underlying symbolic state is top (no information).
+	 * i.e., the underlying symbolic state is top (no information) and the path
+	 * condition is {@code true}. The top element stands for the initial
+	 * symbolic state {@code ⟨true, [x ↦ x]⟩} of a large-statement: a top
+	 * symbolic state, whose variables are all mapped to themselves, with a path
+	 * condition other than {@code true} (e.g., after a guard at the beginning
+	 * of a large-statement) is not top.
 	 *
 	 * @return whether this is the top element
 	 */
 	@Override
 	public boolean isTop() {
-		return this.symbolicState.isTop();
+		return this.symbolicState.isTop() && pathCondition instanceof Constant
+				&& Boolean.TRUE.equals(((Constant) pathCondition).getValue());
 	}
 
 	/**
@@ -438,47 +445,78 @@ public class SymbolicDomainLattice implements ValueLattice<SymbolicDomainLattice
 	 *             constraint was found
 	 */
 	public SignLattice getSignOf(SymbolicVariable var) {
-		return extractSign(pathCondition, var);
+		return extractSign(pathCondition, var, false);
 	}
 
 	/**
 	 * Returns the sign of an arbitrary symbolic expression as recorded in the
 	 * path condition, or {@link SignLattice#TOP} if no constraint is known.
+	 * This is meant for simplifying {@code max(0, expr)}: {@code ZERO} is also
+	 * used as a proxy for a non-negative expression ({@code expr >= 0}) and
+	 * {@code NEG} for a non-positive one ({@code expr <= 0}), so that callers
+	 * treating ZERO-or-POS as non-negative, and NEG as non-positive, can
+	 * rewrite {@code max(0, expr)} to {@code expr} and to {@code 0},
+	 * respectively.
 	 *
 	 * @param expr the symbolic expression to query
 	 *
 	 * @return the sign derived from the path condition
 	 */
 	public SignLattice getSignOfExpr(SymbolicExpression expr) {
-		return extractSign(pathCondition, expr);
+		return extractSign(pathCondition, expr, true);
 	}
 
+	/**
+	 * Extracts the sign of {@code target} from the atoms {@code target op k}
+	 * and {@code k op target} of the conjunction {@code pc}, with {@code k} a
+	 * numeric constant. The constant matters: for instance, {@code target > 3}
+	 * implies that {@code target} is positive, while {@code target > -3} does
+	 * not. If {@code proxy} holds, non-negative and non-positive targets are
+	 * reported as {@code ZERO} and {@code NEG}, respectively (see
+	 * {@link #getSignOfExpr}); otherwise, the result is exact.
+	 */
 	private static SignLattice extractSign(
-			SymbolicExpression pc, SymbolicExpression target) {
+			SymbolicExpression pc, SymbolicExpression target, boolean proxy) {
 		if (!(pc instanceof BinaryExpression))
 			return SignLattice.TOP;
 		BinaryExpression bin = (BinaryExpression) pc;
 		BinaryOperator op = bin.getOperator();
 		if (op instanceof LogicalAnd) {
-			SignLattice l = extractSign(bin.getLeft(), target);
+			SignLattice l = extractSign(bin.getLeft(), target, proxy);
 			if (!l.isTop())
 				return l;
-			return extractSign(bin.getRight(), target);
+			return extractSign(bin.getRight(), target, proxy);
 		}
-		if (bin.getLeft().equals(target)) {
-			if (op instanceof ComparisonGt)
-				return SignLattice.POS;
-			if (op instanceof ComparisonLt)
-				return SignLattice.NEG;
-			// expr >= 0: non-negative; return ZERO as a proxy so that callers
-			// treating ZERO-or-POS as "non-negative" can simplify max(0, expr)
-			// → expr.
-			if (op instanceof ComparisonGe)
-				return SignLattice.ZERO;
-			// expr <= k: cannot determine sign from an upper bound alone.
-			if (op instanceof ComparisonLe)
-				return SignLattice.TOP;
-		}
+
+		Float k;
+		if (bin.getLeft().equals(target) && (k = numericValue(bin.getRight())) != null)
+			return signFromBound(op, k, proxy);
+		if (bin.getRight().equals(target) && (k = numericValue(bin.getLeft())) != null)
+			// k op target is equivalent to target op' k
+			return signFromBound(GuardNormalizer.swapOperands(op), k, proxy);
 		return SignLattice.TOP;
+	}
+
+	/**
+	 * Yields the sign of a value {@code v} such that {@code v op k} holds.
+	 */
+	private static SignLattice signFromBound(BinaryOperator op, float k, boolean proxy) {
+		if (op instanceof ComparisonGt)
+			return k >= 0 ? SignLattice.POS : SignLattice.TOP;
+		if (op instanceof ComparisonGe)
+			return k > 0 ? SignLattice.POS : (k == 0 && proxy ? SignLattice.ZERO : SignLattice.TOP);
+		if (op instanceof ComparisonLt)
+			return k <= 0 ? SignLattice.NEG : SignLattice.TOP;
+		if (op instanceof ComparisonLe)
+			return k < 0 ? SignLattice.NEG : (k == 0 && proxy ? SignLattice.NEG : SignLattice.TOP);
+		if (op instanceof ComparisonEq)
+			return k > 0 ? SignLattice.POS : k < 0 ? SignLattice.NEG : SignLattice.ZERO;
+		return SignLattice.TOP;
+	}
+
+	private static Float numericValue(SymbolicExpression expr) {
+		if (expr instanceof Constant && ((Constant) expr).getValue() instanceof Number)
+			return ((Number) ((Constant) expr).getValue()).floatValue();
+		return null;
 	}
 }

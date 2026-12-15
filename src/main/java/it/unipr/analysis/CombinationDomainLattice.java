@@ -4,7 +4,6 @@ import it.unive.lisa.analysis.Lattice;
 import it.unive.lisa.analysis.ScopeToken;
 import it.unive.lisa.analysis.SemanticException;
 import it.unive.lisa.analysis.nonrelational.value.ValueEnvironment;
-import it.unive.lisa.analysis.numeric.Sign;
 import it.unive.lisa.analysis.value.ValueLattice;
 import it.unive.lisa.lattices.numeric.SignLattice;
 import it.unive.lisa.program.cfg.ProgramPoint;
@@ -12,12 +11,14 @@ import it.unive.lisa.symbolic.SymbolicExpression;
 import it.unive.lisa.symbolic.value.BinaryExpression;
 import it.unive.lisa.symbolic.value.Constant;
 import it.unive.lisa.symbolic.value.Identifier;
-import it.unive.lisa.symbolic.value.operator.MultiplicationOperator;
 import it.unive.lisa.symbolic.value.operator.binary.NumericMax;
 import it.unive.lisa.util.numeric.MathNumber;
 import it.unive.lisa.util.representation.StringRepresentation;
 import it.unive.lisa.util.representation.StructuredRepresentation;
+import java.util.Map;
 import java.util.Objects;
+import java.util.SortedMap;
+import java.util.TreeMap;
 import java.util.function.Predicate;
 
 /**
@@ -101,6 +102,41 @@ public class CombinationDomainLattice<V extends Lattice<V>> implements ValueLatt
 	private final ValueEnvironment<V> entryEnv;
 
 	/**
+	 * The iterates of the enclosing loops, indexed by iteration number, or
+	 * {@code null} if this element is not partitioned. The abstract semantics
+	 * of a Kleene star is the join of its iterates, {@code ⦇(c)*⦈a = ⊔{(⦇c⦈)^n
+	 * a | n ∈ ℕ}}: to compute it on the loop of the control flow graph, without
+	 * joining the iterates at the loop head, the abstract states reached after
+	 * a different number of iterations are kept apart (see
+	 * {@link CombinationDomain#assume}), and they are joined when the loop is
+	 * exited. A partitioned element stands for the join of its iterates, which
+	 * are non-bottom and not partitioned; its other components hold such join.
+	 */
+	private final SortedMap<Integer, CombinationDomainLattice<V>> iterates;
+
+	/**
+	 * A function from lattice elements to lattice elements that might throw a
+	 * {@link SemanticException}, applied to each iterate of a partitioned
+	 * element by {@link CombinationDomainLattice#mapIterates}.
+	 *
+	 * @param <V> the abstract value type
+	 */
+	@FunctionalInterface
+	public interface IterateFunction<V extends Lattice<V>> {
+
+		/**
+		 * Applies this function to an iterate.
+		 *
+		 * @param iterate the iterate, not partitioned
+		 *
+		 * @return the result
+		 *
+		 * @throws SemanticException if an error occurs during the computation
+		 */
+		CombinationDomainLattice<V> apply(CombinationDomainLattice<V> iterate) throws SemanticException;
+	}
+
+	/**
 	 * Builds a {@link CombinationDomainLattice} whose symbolic and value
 	 * components are both top.
 	 *
@@ -141,6 +177,125 @@ public class CombinationDomainLattice<V extends Lattice<V>> implements ValueLatt
 		this.env = env;
 		this.entryEnv = entryEnv == null ? env : entryEnv;
 		this.evaluator = evaluator;
+		this.iterates = null;
+	}
+
+	private CombinationDomainLattice(CombinationDomainLattice<V> join,
+			SortedMap<Integer, CombinationDomainLattice<V>> iterates) {
+		this.symbolic = join.symbolic;
+		this.env = join.env;
+		this.entryEnv = join.entryEnv;
+		this.evaluator = join.evaluator;
+		this.iterates = iterates;
+	}
+
+	/**
+	 * Builds the element standing for the join of the given iterates. Bottom
+	 * iterates, and iterates equal to an iterate with a smaller iteration
+	 * number, are discarded; if no iterate is left, the result is
+	 * {@code bottom}, and if only iterate {@code 0} is left, the result is that
+	 * iterate (not partitioned).
+	 *
+	 * @param iterates the iterates, indexed by iteration number, not
+	 *                     partitioned
+	 * @param bottom   the bottom element
+	 *
+	 * @return the partitioned element
+	 *
+	 * @throws SemanticException if an error occurs during the computation
+	 */
+	private static <V extends Lattice<V>> CombinationDomainLattice<V> ofIterates(
+			SortedMap<Integer, CombinationDomainLattice<V>> iterates, CombinationDomainLattice<V> bottom)
+			throws SemanticException {
+		SortedMap<Integer, CombinationDomainLattice<V>> parts = new TreeMap<>();
+		for (Map.Entry<Integer, CombinationDomainLattice<V>> e : iterates.entrySet())
+			// an iterate equal to a previous one does not change the join
+			if (!e.getValue().isBottom() && !parts.containsValue(e.getValue()))
+				parts.put(e.getKey(), e.getValue());
+		if (parts.isEmpty())
+			return bottom;
+		if (parts.size() == 1 && parts.containsKey(0))
+			return parts.get(0);
+		CombinationDomainLattice<V> join = null;
+		for (CombinationDomainLattice<V> part : parts.values())
+			join = join == null ? part : join.lubIterate(part);
+		return new CombinationDomainLattice<>(join, parts);
+	}
+
+	/**
+	 * Yields {@code true} if this element is partitioned by loop iterates.
+	 *
+	 * @return whether this element is partitioned
+	 */
+	public boolean isPartitioned() {
+		return iterates != null;
+	}
+
+	/**
+	 * Returns the iterates of this element, indexed by iteration number. An
+	 * element that is not partitioned has the only iterate {@code 0}, itself.
+	 *
+	 * @return the iterates of this element
+	 */
+	public SortedMap<Integer, CombinationDomainLattice<V>> getIterates() {
+		if (iterates != null)
+			return iterates;
+		SortedMap<Integer, CombinationDomainLattice<V>> single = new TreeMap<>();
+		single.put(0, this);
+		return single;
+	}
+
+	/**
+	 * Applies {@code f} to each iterate of this element.
+	 *
+	 * @param f the function to apply
+	 *
+	 * @return the element whose iterates are the results of {@code f}
+	 *
+	 * @throws SemanticException if an error occurs during the computation
+	 */
+	public CombinationDomainLattice<V> mapIterates(IterateFunction<V> f) throws SemanticException {
+		if (iterates == null)
+			return f.apply(this);
+		SortedMap<Integer, CombinationDomainLattice<V>> result = new TreeMap<>();
+		for (Map.Entry<Integer, CombinationDomainLattice<V>> e : iterates.entrySet())
+			result.put(e.getKey(), f.apply(e.getValue()));
+		return ofIterates(result, bottom());
+	}
+
+	/**
+	 * Starts a new iteration of a loop: iterate {@code n} becomes iterate
+	 * {@code n + 1}. Iterates beyond {@code max} are joined into iterate
+	 * {@code max}, from which the standard loop fixpoint is computed, so that
+	 * the analysis terminates when the loop guard does not eventually fail.
+	 *
+	 * @param max the maximum iteration number
+	 *
+	 * @return the shifted element
+	 *
+	 * @throws SemanticException if an error occurs during the computation
+	 */
+	public CombinationDomainLattice<V> shiftIterates(int max) throws SemanticException {
+		if (isBottom())
+			return this;
+		SortedMap<Integer, CombinationDomainLattice<V>> result = new TreeMap<>();
+		for (Map.Entry<Integer, CombinationDomainLattice<V>> e : getIterates().entrySet()) {
+			int n = Math.min(e.getKey() + 1, max);
+			CombinationDomainLattice<V> prev = result.get(n);
+			result.put(n, prev == null ? e.getValue() : prev.lubIterate(e.getValue()));
+		}
+		return ofIterates(result, bottom());
+	}
+
+	/**
+	 * Joins the iterates of this element, when a loop is exited.
+	 *
+	 * @return the join of the iterates of this element, not partitioned
+	 */
+	public CombinationDomainLattice<V> joinIterates() {
+		if (iterates == null)
+			return this;
+		return new CombinationDomainLattice<>(symbolic, env, entryEnv, evaluator);
 	}
 
 	/**
@@ -155,6 +310,8 @@ public class CombinationDomainLattice<V extends Lattice<V>> implements ValueLatt
 
 	@Override
 	public CombinationDomainLattice<V> store(Identifier target, Identifier source) throws SemanticException {
+		if (iterates != null)
+			return mapIterates(part -> part.store(target, source));
 		return new CombinationDomainLattice<>(
 				symbolic.store(target, source),
 				env.store(target, source),
@@ -169,6 +326,8 @@ public class CombinationDomainLattice<V extends Lattice<V>> implements ValueLatt
 
 	@Override
 	public CombinationDomainLattice<V> forgetIdentifier(Identifier id, ProgramPoint pp) throws SemanticException {
+		if (iterates != null)
+			return mapIterates(part -> part.forgetIdentifier(id, pp));
 		return new CombinationDomainLattice<>(
 				symbolic.forgetIdentifier(id, pp),
 				env.forgetIdentifier(id, pp),
@@ -179,6 +338,8 @@ public class CombinationDomainLattice<V extends Lattice<V>> implements ValueLatt
 	@Override
 	public CombinationDomainLattice<V> forgetIdentifiersIf(Predicate<Identifier> test, ProgramPoint pp)
 			throws SemanticException {
+		if (iterates != null)
+			return mapIterates(part -> part.forgetIdentifiersIf(test, pp));
 		return new CombinationDomainLattice<>(
 				symbolic.forgetIdentifiersIf(test, pp),
 				env.forgetIdentifiersIf(test, pp),
@@ -189,6 +350,8 @@ public class CombinationDomainLattice<V extends Lattice<V>> implements ValueLatt
 	@Override
 	public CombinationDomainLattice<V> forgetIdentifiers(Iterable<Identifier> ids, ProgramPoint pp)
 			throws SemanticException {
+		if (iterates != null)
+			return mapIterates(part -> part.forgetIdentifiers(ids, pp));
 		return new CombinationDomainLattice<>(
 				symbolic.forgetIdentifiers(ids, pp),
 				env.forgetIdentifiers(ids, pp),
@@ -200,6 +363,13 @@ public class CombinationDomainLattice<V extends Lattice<V>> implements ValueLatt
 	public StructuredRepresentation representation() {
 		if (isTop())
 			return Lattice.topRepresentation();
+		if (iterates != null) {
+			StringBuilder sb = new StringBuilder();
+			for (Map.Entry<Integer, CombinationDomainLattice<V>> e : iterates.entrySet())
+				sb.append(sb.length() == 0 ? "" : "\n").append("Iteration ").append(e.getKey()).append(":\n")
+						.append(e.getValue().representation());
+			return new StringRepresentation(sb.toString());
+		}
 		String sym = symbolic == null ? "<null>" : symbolic.representation().toString();
 		String values = env == null ? "<null>" : env.toString();
 		return new StringRepresentation("Symbolic:\n" + sym + "\nSigns:\n" + values);
@@ -207,6 +377,8 @@ public class CombinationDomainLattice<V extends Lattice<V>> implements ValueLatt
 
 	@Override
 	public CombinationDomainLattice<V> pushScope(ScopeToken token, ProgramPoint pp) throws SemanticException {
+		if (iterates != null)
+			return mapIterates(part -> part.pushScope(token, pp));
 		return new CombinationDomainLattice<>(
 				symbolic.pushScope(token, pp),
 				env.pushScope(token, pp),
@@ -216,6 +388,8 @@ public class CombinationDomainLattice<V extends Lattice<V>> implements ValueLatt
 
 	@Override
 	public CombinationDomainLattice<V> popScope(ScopeToken token, ProgramPoint pp) throws SemanticException {
+		if (iterates != null)
+			return mapIterates(part -> part.popScope(token, pp));
 		SymbolicDomainLattice newSymbolic = symbolic.popScope(token, pp);
 		ValueEnvironment<V> newEnv = env.popScope(token, pp);
 		return new CombinationDomainLattice<>(newSymbolic, newEnv, entryEnv.popScope(token, pp), evaluator);
@@ -231,6 +405,15 @@ public class CombinationDomainLattice<V extends Lattice<V>> implements ValueLatt
 			return true;
 		else if (other.isBottom())
 			return false;
+		if (iterates != null || other.iterates != null) {
+			SortedMap<Integer, CombinationDomainLattice<V>> others = other.getIterates();
+			for (Map.Entry<Integer, CombinationDomainLattice<V>> e : getIterates().entrySet()) {
+				CombinationDomainLattice<V> o = others.get(e.getKey());
+				if (o == null || !e.getValue().lessOrEqual(o))
+					return false;
+			}
+			return true;
+		}
 		return symbolic.lessOrEqual(other.symbolic) && env.lessOrEqual(other.env);
 	}
 
@@ -247,6 +430,34 @@ public class CombinationDomainLattice<V extends Lattice<V>> implements ValueLatt
 	 */
 	@Override
 	public CombinationDomainLattice<V> lub(CombinationDomainLattice<V> other) throws SemanticException {
+		if (this == other || isBottom() || other.isTop() || equals(other))
+			return other;
+		if (other.isBottom() || isTop())
+			return this;
+		if (iterates != null || other.iterates != null)
+			return combineIterates(other, false);
+		return lubIterate(other);
+	}
+
+	/**
+	 * Joins, or widens, {@code this} and {@code other} iterate by iterate (see
+	 * {@link #iterates}).
+	 */
+	private CombinationDomainLattice<V> combineIterates(CombinationDomainLattice<V> other, boolean widen)
+			throws SemanticException {
+		SortedMap<Integer, CombinationDomainLattice<V>> result = new TreeMap<>(getIterates());
+		for (Map.Entry<Integer, CombinationDomainLattice<V>> e : other.getIterates().entrySet()) {
+			CombinationDomainLattice<V> mine = result.get(e.getKey());
+			result.put(e.getKey(), mine == null ? e.getValue()
+					: widen ? mine.widening(e.getValue()) : mine.lubIterate(e.getValue()));
+		}
+		return ofIterates(result, bottom());
+	}
+
+	/**
+	 * Joins two elements that are not partitioned.
+	 */
+	private CombinationDomainLattice<V> lubIterate(CombinationDomainLattice<V> other) throws SemanticException {
 		if (this == other || isBottom() || other.isTop() || equals(other))
 			return other;
 		if (other.isBottom() || isTop())
@@ -270,6 +481,8 @@ public class CombinationDomainLattice<V extends Lattice<V>> implements ValueLatt
 			return other;
 		if (other.isBottom() || isTop())
 			return this;
+		if (iterates != null || other.iterates != null)
+			return combineIterates(other, true);
 		return other;
 	}
 
@@ -285,12 +498,13 @@ public class CombinationDomainLattice<V extends Lattice<V>> implements ValueLatt
 
 	@Override
 	public boolean isTop() {
-		return symbolic.isTop() && env.isTop();
+		return iterates == null && symbolic.isTop() && env.isTop();
 	}
 
 	@Override
 	public boolean isBottom() {
-		return symbolic.isBottom() || env.isBottom();
+		// the iterates of a partitioned element are not bottom
+		return iterates == null && (symbolic.isBottom() || env.isBottom());
 	}
 
 	/**
@@ -393,6 +607,11 @@ public class CombinationDomainLattice<V extends Lattice<V>> implements ValueLatt
 			return SignLattice.TOP;
 		}
 
+		// inputs bounded by the path condition (see
+		// CombinationDomain#abstraction)
+		if (expr instanceof SymbolicVariable && env != null && env.knowsIdentifier((Identifier) expr))
+			return env.getState((Identifier) expr);
+
 		if (expr instanceof IntvSymbolicVariable)
 			return SignLattice.TOP;
 
@@ -431,14 +650,8 @@ public class CombinationDomainLattice<V extends Lattice<V>> implements ValueLatt
 					return SignLattice.POS;
 				return SignLattice.TOP;
 			}
-			// FIXME: LiSA Bug in multiplication
-			if (bin.getOperator() instanceof MultiplicationOperator) {
-				if ((left.isTop() && right.isNegative()) || (right.isTop() && left.isNegative()))
-					return SignLattice.TOP;
-				if ((left.isTop() && right.isPositive()) || (right.isTop() && left.isPositive()))
-					return SignLattice.TOP;
-			}
-			return new Sign().evalBinaryExpression(bin, left, right, null, null);
+			// SignDomain fixes LiSA's Sign on top operands
+			return new SignDomain().evalBinaryExpression(bin, left, right, null, null);
 		}
 
 		return SignLattice.TOP;
@@ -478,6 +691,11 @@ public class CombinationDomainLattice<V extends Lattice<V>> implements ValueLatt
 			SymbolicDomainLattice sym) {
 		if (expr instanceof Constant)
 			return new DecimalDomain().evalConstant((Constant) expr, null, null);
+
+		// inputs bounded by the path condition (see
+		// CombinationDomain#abstraction)
+		if (expr instanceof SymbolicVariable && env != null && env.knowsIdentifier((Identifier) expr))
+			return env.getState((Identifier) expr);
 
 		if (expr instanceof IntvSymbolicVariable)
 			return new DecimalInterval(0.0, 1.0);
@@ -545,7 +763,7 @@ public class CombinationDomainLattice<V extends Lattice<V>> implements ValueLatt
 
 	@Override
 	public int hashCode() {
-		return Objects.hash(env, symbolic, entryEnv);
+		return Objects.hash(env, symbolic, entryEnv, iterates);
 	}
 
 	@Override
@@ -559,6 +777,7 @@ public class CombinationDomainLattice<V extends Lattice<V>> implements ValueLatt
 		CombinationDomainLattice<?> other = (CombinationDomainLattice<?>) obj;
 		return Objects.equals(env, other.env)
 				&& Objects.equals(symbolic, other.symbolic)
-				&& Objects.equals(entryEnv, other.entryEnv);
+				&& Objects.equals(entryEnv, other.entryEnv)
+				&& Objects.equals(iterates, other.iterates);
 	}
 }

@@ -13,13 +13,17 @@ import it.unive.lisa.symbolic.value.BinaryExpression;
 import it.unive.lisa.symbolic.value.Constant;
 import it.unive.lisa.symbolic.value.Identifier;
 import it.unive.lisa.symbolic.value.PushAny;
+import it.unive.lisa.symbolic.value.UnaryExpression;
 import it.unive.lisa.symbolic.value.ValueExpression;
 import it.unive.lisa.symbolic.value.Variable;
+import it.unive.lisa.symbolic.value.operator.ComparisonOperator;
 import it.unive.lisa.symbolic.value.operator.binary.BinaryOperator;
+import it.unive.lisa.symbolic.value.operator.binary.ComparisonEq;
 import it.unive.lisa.symbolic.value.operator.binary.ComparisonGe;
 import it.unive.lisa.symbolic.value.operator.binary.ComparisonGt;
 import it.unive.lisa.symbolic.value.operator.binary.ComparisonLe;
 import it.unive.lisa.symbolic.value.operator.binary.ComparisonLt;
+import it.unive.lisa.symbolic.value.operator.binary.ComparisonNe;
 import it.unive.lisa.symbolic.value.operator.binary.LogicalAnd;
 import it.unive.lisa.symbolic.value.operator.binary.NumericMax;
 import it.unive.lisa.symbolic.value.operator.binary.NumericNonOverflowingAdd;
@@ -29,6 +33,7 @@ import it.unive.lisa.symbolic.value.operator.binary.NumericNonOverflowingSub;
 import it.unive.lisa.type.Untyped;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -47,9 +52,10 @@ public class SymbolicAbstractDomain implements ValueDomain<SymbolicDomainLattice
 	/**
 	 * Simplifies a path condition expression by:
 	 * <ul>
+	 * <li>normalizing each comparison (see {@link #normalizeAtom});</li>
 	 * <li>removing {@code true} leaves from conjunctions;</li>
-	 * <li>for each variable, keeping only the weakest lower bound
-	 * ({@code var > k} with smallest {@code k}) and the strictest upper bound
+	 * <li>for each variable, keeping only the strictest lower bound
+	 * ({@code var > k} with largest {@code k}) and the strictest upper bound
 	 * ({@code var < k} with smallest {@code k});</li>
 	 * <li>returning a {@code false} constant when a contradiction is detected
 	 * ({@code var > lb} and {@code var < ub} with {@code lb >= ub}).</li>
@@ -62,9 +68,13 @@ public class SymbolicAbstractDomain implements ValueDomain<SymbolicDomainLattice
 	private SymbolicExpression simplifyPathCondition(SymbolicExpression pc) {
 		List<SymbolicExpression> flat = new ArrayList<>();
 		flattenAnd(pc, flat);
+		flat.replaceAll(this::normalizeAtom);
 
 		// Remove "true" leaves
 		flat.removeIf(c -> c instanceof Constant && Boolean.TRUE.equals(((Constant) c).getValue()));
+		// A "false" leaf makes the whole conjunction false
+		if (flat.stream().anyMatch(GuardNormalizer::isFalse))
+			return new Constant(Untyped.INSTANCE, false, SyntheticLocation.INSTANCE);
 
 		if (flat.isEmpty())
 			return SymbolicDomainLattice.TRUE;
@@ -104,10 +114,77 @@ public class SymbolicAbstractDomain implements ValueDomain<SymbolicDomainLattice
 	}
 
 	/**
+	 * Normalizes a linear comparison {@code l op r} of the path condition:
+	 * <ul>
+	 * <li>if {@code l - r} is a constant, the comparison is replaced by its
+	 * truth value;</li>
+	 * <li>if {@code l - r} is {@code c * v + k} for a single variable
+	 * {@code v}, the comparison is solved for {@code v}, yielding
+	 * {@code v op' -k / c}, where {@code op'} is {@code op} reversed if
+	 * {@code c < 0} (e.g., {@code 5 * x < 0} becomes {@code x < 0}).</li>
+	 * </ul>
+	 * Other constraints, and comparisons already of the form {@code v op k},
+	 * are returned unchanged.
+	 *
+	 * @param atom the constraint to normalize
+	 *
+	 * @return the normalized constraint
+	 */
+	private SymbolicExpression normalizeAtom(SymbolicExpression atom) {
+		if (!(atom instanceof BinaryExpression))
+			return atom;
+		BinaryExpression bin = (BinaryExpression) atom;
+		BinaryOperator op = bin.getOperator();
+		if (!(op instanceof ComparisonOperator))
+			return atom;
+		if (bin.getLeft() instanceof Variable && bin.getRight() instanceof Constant
+				&& ((Constant) bin.getRight()).getValue() instanceof Number)
+			return atom;
+		Optional<LinearCombination> left = toLinearCombination(bin.getLeft());
+		Optional<LinearCombination> right = toLinearCombination(bin.getRight());
+		if (left.isEmpty() || right.isEmpty())
+			return atom;
+		LinearCombination lin = left.get().sub(right.get());
+		if (lin.isConstant()) {
+			Boolean holds = compareWithZero(op, lin.constantTerm);
+			return holds == null ? atom : new Constant(Untyped.INSTANCE, holds, SyntheticLocation.INSTANCE);
+		}
+		if (lin.coefficients.size() != 1)
+			return atom;
+		Map.Entry<Variable, Float> term = lin.coefficients.entrySet().iterator().next();
+		float c = term.getValue();
+		// adding 0 turns -0.0 into 0.0
+		float bound = -lin.constantTerm / c + 0.0f;
+		BinaryOperator solved = c > 0 ? op : GuardNormalizer.swapOperands(op);
+		return new BinaryExpression(bin.getStaticType(), term.getKey(),
+				new Constant(Untyped.INSTANCE, bound, SyntheticLocation.INSTANCE), solved, bin.getCodeLocation());
+	}
+
+	/**
+	 * Yields the truth value of {@code k op 0}, or {@code null} if {@code op}
+	 * is not a supported comparison.
+	 */
+	private static Boolean compareWithZero(BinaryOperator op, float k) {
+		if (op instanceof ComparisonLt)
+			return k < 0;
+		if (op instanceof ComparisonLe)
+			return k <= 0;
+		if (op instanceof ComparisonGt)
+			return k > 0;
+		if (op instanceof ComparisonGe)
+			return k >= 0;
+		if (op instanceof ComparisonEq)
+			return k == 0;
+		if (op instanceof ComparisonNe)
+			return k != 0;
+		return null;
+	}
+
+	/**
 	 * Processes a flat list of constraints, merging comparison constraints on
 	 * the same variable. Returns {@code null} to signal a contradiction. For
 	 * two lower-bound constraints on the same variable ({@code var > k1} and
-	 * {@code var > k2}), the weaker one (smallest {@code k}) is kept. For two
+	 * {@code var > k2}), the strictest one (largest {@code k}) is kept. For two
 	 * upper-bound constraints ({@code var < k1} and {@code var < k2}), the
 	 * strictest one (smallest {@code k}) is kept.
 	 *
@@ -144,8 +221,8 @@ public class SymbolicAbstractDomain implements ValueDomain<SymbolicDomainLattice
 					}
 
 					if (op instanceof ComparisonGt) {
-						// lower bound: keep the weakest (smallest k)
-						if (entry[1] == null || k < ((Number) ((Constant) entry[1]).getValue()).floatValue())
+						// lower bound: keep the strictest (largest k)
+						if (entry[1] == null || k > ((Number) ((Constant) entry[1]).getValue()).floatValue())
 							entry[1] = bin.getRight();
 					} else {
 						// upper bound: keep the strictest (smallest k)
@@ -196,7 +273,7 @@ public class SymbolicAbstractDomain implements ValueDomain<SymbolicDomainLattice
 	 *             {@link Optional#empty()} if the expression is non-linear or
 	 *             unsupported
 	 */
-	private Optional<LinearCombination> toLinearCombination(SymbolicExpression expr) {
+	Optional<LinearCombination> toLinearCombination(SymbolicExpression expr) {
 		if (expr instanceof Constant) {
 			Object val = ((Constant) expr).getValue();
 			if (!(val instanceof Number))
@@ -415,6 +492,12 @@ public class SymbolicAbstractDomain implements ValueDomain<SymbolicDomainLattice
 		if (expr instanceof Constant)
 			return expr;
 
+		if (expr instanceof UnaryExpression) {
+			UnaryExpression un = (UnaryExpression) expr;
+			SymbolicExpression arg = eval(state, un.getExpression());
+			return new UnaryExpression(un.getStaticType(), arg, un.getOperator(), un.getCodeLocation());
+		}
+
 		if (expr instanceof BinaryExpression) {
 			BinaryExpression bin = (BinaryExpression) expr;
 			// Recursively evaluate children so all identifiers/PushAny are
@@ -509,14 +592,42 @@ public class SymbolicAbstractDomain implements ValueDomain<SymbolicDomainLattice
 	}
 
 	/**
-	 * Assumes that {@code expression} holds. The symbolic domain does not
-	 * perform path-splitting, so the state is returned unchanged; branch
-	 * conditions are handled at the {@link CombinationDomain} level.
+	 * Substitutes the current symbolic store into the guard {@code guard}:
+	 * every identifier is replaced by its symbolic expression, so that the
+	 * result only refers to the values at the entry of the large-statement (and
+	 * to the symbolic inputs). The guard is first put in negation normal form.
+	 *
+	 * @param state the current symbolic state
+	 * @param guard the guard
+	 *
+	 * @return the guard evaluated symbolically in {@code state}
+	 */
+	public SymbolicExpression substitute(SymbolicDomainLattice state, ValueExpression guard) {
+		return eval(state, GuardNormalizer.toNegationNormalForm(guard));
+	}
+
+	/**
+	 * Assumes that {@code expression} holds, following the symbolic semantics
+	 * of guards: {@code ⦇b?⦈⟨s_b, s_e⟩ = ⟨s_b ∧ ⦇b⦈⟨s_b, s_e⟩, s_e⟩}. The
+	 * guard, evaluated symbolically in the current state (see
+	 * {@link #substitute}), is conjoined to the path condition, while the
+	 * symbolic store is left unchanged. The top element stands for the initial
+	 * symbolic state {@code s_ι = ⟨true, [x ↦ x]⟩} of a large-statement (see
+	 * {@link SymbolicDomainLattice#isTop()}). If the resulting path condition
+	 * is found to be contradictory, the bottom element is returned.
 	 */
 	@Override
 	public SymbolicDomainLattice assume(SymbolicDomainLattice state, ValueExpression expression, ProgramPoint src,
 			ProgramPoint dest, SemanticOracle oracle) throws SemanticException {
-		return state;
+		if (state.isBottom())
+			return state;
+		GenericMapLattice<Identifier, ExpressionSet> store = state.getSymbolicState();
+		SymbolicExpression guard = substitute(state, expression);
+		SymbolicExpression pc = simplifyPathCondition(new BinaryExpression(Untyped.INSTANCE,
+				state.getPathCondition(), guard, LogicalAnd.INSTANCE, SyntheticLocation.INSTANCE));
+		if (GuardNormalizer.isFalse(pc))
+			return state.bottom();
+		return new SymbolicDomainLattice(pc, store);
 	}
 
 	/**
