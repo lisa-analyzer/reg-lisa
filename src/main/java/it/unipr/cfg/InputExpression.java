@@ -1,5 +1,7 @@
 package it.unipr.cfg;
 
+import it.unipr.analysis.InputKind;
+import it.unipr.analysis.PushInput;
 import it.unive.lisa.analysis.AbstractDomain;
 import it.unive.lisa.analysis.AbstractLattice;
 import it.unive.lisa.analysis.AnalysisState;
@@ -12,22 +14,38 @@ import it.unive.lisa.program.cfg.CodeLocation;
 import it.unive.lisa.program.cfg.statement.Expression;
 import it.unive.lisa.program.cfg.statement.NaryExpression;
 import it.unive.lisa.program.cfg.statement.Statement;
-import it.unive.lisa.symbolic.value.PushAny;
 
+/**
+ * A non-deterministic input of REG ({@code input()}, {@code inputPos()},
+ * {@code inputNeg()} or {@code inputIntv()}), which pushes a {@link PushInput}
+ * of its {@link InputKind}.
+ *
+ * @author <a href="mailto:vincenzo.arceri@unipr.it">Vincenzo Arceri</a>
+ */
 public class InputExpression extends NaryExpression {
 
-	public InputExpression(CFG cfg, CodeLocation location) {
-		super(cfg, location, "input", new Expression[0]);
+	private final InputKind kind;
+
+	/**
+	 * Builds an input.
+	 *
+	 * @param cfg      the cfg containing the input
+	 * @param location the location of the input
+	 * @param kind     the kind of the input
+	 */
+	public InputExpression(CFG cfg, CodeLocation location, InputKind kind) {
+		super(cfg, location, kind.getConstruct(), new Expression[0]);
+		this.kind = kind;
 	}
 
 	@Override
 	public String toString() {
-		return "input()";
+		return kind.getConstruct() + "()";
 	}
 
 	@Override
 	protected int compareSameClassAndParams(Statement o) {
-		return 0;
+		return kind.compareTo(((InputExpression) o).kind);
 	}
 
 	@Override
@@ -35,6 +53,6 @@ public class InputExpression extends NaryExpression {
 			InterproceduralAnalysis<A, D> interprocedural, AnalysisState<A> state, ExpressionSet[] params,
 			StatementStore<A> expressions) throws SemanticException {
 		return interprocedural.getAnalysis().smallStepSemantics(state,
-				new PushAny(getProgram().getTypes().getIntegerType(), getLocation()), this);
+				new PushInput(getProgram().getTypes().getIntegerType(), getLocation(), kind), this);
 	}
 }

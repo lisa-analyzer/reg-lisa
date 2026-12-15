@@ -489,13 +489,10 @@ public class SymbolicAbstractDomain implements ValueDomain<SymbolicDomainLattice
 			return set.elements.iterator().next();
 		}
 
-		if (expr instanceof PushIntv)
-			return new IntvSymbolicVariable(expr.getStaticType(),
-					expr.getCodeLocation().toString(), expr.getCodeLocation());
-
 		if (expr instanceof PushAny)
-			return new SymbolicVariable(expr.getStaticType(),
-					expr.getCodeLocation().toString(), expr.getCodeLocation());
+			return new SymbolicVariable(expr.getStaticType(), expr.getCodeLocation().toString(),
+					expr.getCodeLocation(),
+					expr instanceof PushInput ? ((PushInput) expr).getKind() : InputKind.ANY);
 
 		if (expr instanceof Constant)
 			return expr;
@@ -525,12 +522,10 @@ public class SymbolicAbstractDomain implements ValueDomain<SymbolicDomainLattice
 	/**
 	 * Handles an assignment {@code id := expression}. The right-hand side is
 	 * evaluated via {@link #eval} to produce a symbolic expression, which is
-	 * stored in the symbolic state under {@code id}. When the result is a typed
-	 * symbolic variable ({@link PushPos}, {@link PushNeg}, or
-	 * {@link PushIntv}), the corresponding range constraint is added to the
-	 * path condition. When the result is a {@code max(0, inner)} ReLU
-	 * expression, path-condition sign information is used to simplify it where
-	 * possible.
+	 * stored in the symbolic state under {@code id}. When the right-hand side
+	 * is an input, the constraint of its {@link InputKind} is added to the path
+	 * condition. When the result is a {@code max(0, inner)} ReLU expression,
+	 * path-condition sign information is used to simplify it where possible.
 	 */
 	@Override
 	public SymbolicDomainLattice assign(SymbolicDomainLattice state, Identifier id, ValueExpression expression,
@@ -557,35 +552,36 @@ public class SymbolicAbstractDomain implements ValueDomain<SymbolicDomainLattice
 
 		GenericMapLattice<Identifier, ExpressionSet> cpy = state.getSymbolicState().putState(id, new ExpressionSet(v));
 
-		// If the RHS is a typed input, record the constraint(s) in the path
-		// condition.
-		if (v instanceof SymbolicVariable) {
-			Constant zero = new Constant(Untyped.INSTANCE, 0, SyntheticLocation.INSTANCE);
-			Constant one = new Constant(Untyped.INSTANCE, 1, SyntheticLocation.INSTANCE);
-			SymbolicExpression constraint = null;
-			if (expression instanceof PushPos)
-				constraint = new BinaryExpression(Untyped.INSTANCE, v, zero, ComparisonGt.INSTANCE,
-						SyntheticLocation.INSTANCE);
-			else if (expression instanceof PushNeg)
-				constraint = new BinaryExpression(Untyped.INSTANCE, v, zero, ComparisonLt.INSTANCE,
-						SyntheticLocation.INSTANCE);
-			else if (expression instanceof PushIntv) {
-				// v >= 0
-				SymbolicExpression geZero = new BinaryExpression(Untyped.INSTANCE, v, zero,
-						ComparisonGe.INSTANCE, SyntheticLocation.INSTANCE);
-				// v <= 1
-				SymbolicExpression leOne = new BinaryExpression(Untyped.INSTANCE, v, one,
-						ComparisonLe.INSTANCE, SyntheticLocation.INSTANCE);
-				constraint = new BinaryExpression(Untyped.INSTANCE, geZero, leOne,
-						LogicalAnd.INSTANCE, SyntheticLocation.INSTANCE);
-			}
-			if (constraint != null)
-				newPathCondition = simplifyPathCondition(new BinaryExpression(
-						Untyped.INSTANCE, newPathCondition, constraint,
-						LogicalAnd.INSTANCE, SyntheticLocation.INSTANCE));
-		}
+		SymbolicExpression constraint = expression instanceof PushInput
+				? inputConstraint(v, ((PushInput) expression).getKind())
+				: null;
+		if (constraint != null)
+			newPathCondition = simplifyPathCondition(new BinaryExpression(Untyped.INSTANCE, newPathCondition,
+					constraint, LogicalAnd.INSTANCE, SyntheticLocation.INSTANCE));
 
 		return new SymbolicDomainLattice(newPathCondition, cpy);
+	}
+
+	/**
+	 * Yields the constraint on the value {@code v} of an input of the given
+	 * kind, or {@code null} if there is none.
+	 */
+	private static SymbolicExpression inputConstraint(SymbolicExpression v, InputKind kind) {
+		Constant zero = new Constant(Untyped.INSTANCE, 0, SyntheticLocation.INSTANCE);
+		switch (kind) {
+		case POS:
+			return new BinaryExpression(Untyped.INSTANCE, v, zero, ComparisonGt.INSTANCE, SyntheticLocation.INSTANCE);
+		case NEG:
+			return new BinaryExpression(Untyped.INSTANCE, v, zero, ComparisonLt.INSTANCE, SyntheticLocation.INSTANCE);
+		case INTV:
+			Constant one = new Constant(Untyped.INSTANCE, 1, SyntheticLocation.INSTANCE);
+			return new BinaryExpression(Untyped.INSTANCE,
+					new BinaryExpression(Untyped.INSTANCE, v, zero, ComparisonGe.INSTANCE, SyntheticLocation.INSTANCE),
+					new BinaryExpression(Untyped.INSTANCE, v, one, ComparisonLe.INSTANCE, SyntheticLocation.INSTANCE),
+					LogicalAnd.INSTANCE, SyntheticLocation.INSTANCE);
+		default:
+			return null;
+		}
 	}
 
 	/**

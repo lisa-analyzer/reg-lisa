@@ -367,23 +367,6 @@ public class DecimalInterval
 		return low.compareTo(other.low) <= 0 && high.compareTo(other.high) >= 0;
 	}
 
-	/**
-	 * Yields {@code true} if this interval intersects {@code other}.
-	 *
-	 * @param other the other interval
-	 *
-	 * @return {@code true} if they intersect
-	 */
-	public boolean intersects(
-			DecimalInterval other) {
-		if (isBottom() || other.isBottom())
-			return false;
-		return includes(other)
-				|| other.includes(this)
-				|| (high.compareTo(other.low) >= 0 && high.compareTo(other.high) <= 0)
-				|| (other.high.compareTo(low) >= 0 && other.high.compareTo(high) <= 0);
-	}
-
 	@Override
 	public int hashCode() {
 		final int prime = 31;

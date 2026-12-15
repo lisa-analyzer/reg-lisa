@@ -253,7 +253,7 @@ public class ReducedSignDomain implements BaseNonRelationalValueDomain<ReducedSi
 		if (expr instanceof SymbolicVariable && env != null && env.knowsIdentifier((Identifier) expr))
 			return env.getState((Identifier) expr);
 
-		if (expr instanceof IntvSymbolicVariable)
+		if (expr instanceof SymbolicVariable && ((SymbolicVariable) expr).getKind() == InputKind.INTV)
 			return ReducedSignLattice.NON_NEG;
 
 		if (expr instanceof SymbolicVariable)

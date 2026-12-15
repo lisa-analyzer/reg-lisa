@@ -3,10 +3,8 @@ package it.unipr.frontend.reg;
 import static it.unipr.frontend.reg.Antlr4Utils.getCol;
 import static it.unipr.frontend.reg.Antlr4Utils.getLine;
 
+import it.unipr.analysis.InputKind;
 import it.unipr.cfg.InputExpression;
-import it.unipr.cfg.InputIntvExpression;
-import it.unipr.cfg.InputNegExpression;
-import it.unipr.cfg.InputPosExpression;
 import it.unipr.cfg.ReluExpression;
 import it.unipr.reg.antlr.RegLexer;
 import it.unipr.reg.antlr.RegParser;
@@ -52,6 +50,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import org.antlr.v4.runtime.CharStreams;
 import org.antlr.v4.runtime.CommonTokenStream;
+import org.antlr.v4.runtime.ParserRuleContext;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -669,22 +668,26 @@ public class RegLiSAFrontend extends RegParserBaseVisitor<Object> {
 
 	@Override
 	public Object visitInput(InputContext ctx) {
-		return new InputExpression(currentCFG, new SourceCodeLocation(file, getLine(ctx), getCol(ctx)));
+		return input(ctx, InputKind.ANY);
 	}
 
 	@Override
 	public Object visitInputPos(InputPosContext ctx) {
-		return new InputPosExpression(currentCFG, new SourceCodeLocation(file, getLine(ctx), getCol(ctx)));
+		return input(ctx, InputKind.POS);
 	}
 
 	@Override
 	public Object visitInputNeg(InputNegContext ctx) {
-		return new InputNegExpression(currentCFG, new SourceCodeLocation(file, getLine(ctx), getCol(ctx)));
+		return input(ctx, InputKind.NEG);
 	}
 
 	@Override
 	public Object visitInputIntv(InputIntvContext ctx) {
-		return new InputIntvExpression(currentCFG, new SourceCodeLocation(file, getLine(ctx), getCol(ctx)));
+		return input(ctx, InputKind.INTV);
+	}
+
+	private InputExpression input(ParserRuleContext ctx, InputKind kind) {
+		return new InputExpression(currentCFG, new SourceCodeLocation(file, getLine(ctx), getCol(ctx)), kind);
 	}
 
 	@Override

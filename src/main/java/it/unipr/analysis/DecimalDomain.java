@@ -65,18 +65,15 @@ public class DecimalDomain
 	}
 
 	/**
-	 * Evaluates a non-deterministic input expression. {@link PushIntv}
-	 * (introduced by {@code inputIntv()}) is mapped to {@code [0, 1]}. All
-	 * other {@link PushAny} variants (e.g., plain {@code input()},
-	 * {@code inputPos()}, {@code inputNeg()}) return
-	 * {@link DecimalInterval#TOP}.
+	 * Evaluates a non-deterministic input: {@code [0, 1]} for
+	 * {@code inputIntv()}, {@link DecimalInterval#TOP} otherwise.
 	 */
 	@Override
 	public DecimalInterval evalPushAny(
 			PushAny pushAny,
 			ProgramPoint pp,
 			SemanticOracle oracle) {
-		if (pushAny instanceof PushIntv)
+		if (pushAny instanceof PushInput && ((PushInput) pushAny).getKind() == InputKind.INTV)
 			return new DecimalInterval(new MathNumber(0.0), new MathNumber(1.0));
 		return DecimalInterval.TOP;
 	}

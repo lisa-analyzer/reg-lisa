@@ -25,21 +25,15 @@ import java.util.function.Predicate;
  * The lattice element of {@link CombinationDomain}. Each element pairs a
  * {@link SymbolicDomainLattice} (tracking exact linear combinations of symbolic
  * input variables) with a {@link ValueEnvironment}{@code <V>} (recording the
- * abstract numeric value of each program variable). The two components are kept
- * consistent: whenever the symbolic component carries useful information,
- * {@link #refineEnvFromSymbolic} is used to narrow the value environment
- * accordingly.
- * <p>
- * Lattice operations follow a <em>keep-pre-loop-symbolic</em> policy: at a join
- * point (loop back-edge), {@link #lub} retains the pre-loop symbolic state
- * (from {@code this}) while using the back-edge symbolic state (from
- * {@code other}) only to refine the joined value environment, and then discards
- * it. This prevents the symbolic component from accumulating loop-carried
- * bindings.
- *
- * @param <V> the abstract value type stored in the value environment
+ * abstract numeric value of each program variable). The value environment is
+ * the abstraction of the symbolic component from the value environment at the
+ * entry of the current large-statement (see {@link CombinationDomain}). Inside
+ * a loop, an element can be partitioned by iteration (see
+ * {@link #getIterates}).
  *
  * @author <a href="mailto:vincenzo.arceri@unipr.it">Vincenzo Arceri</a>
+ *
+ * @param <V> the abstract value type stored in the value environment
  */
 public class CombinationDomainLattice<V extends Lattice<V>> implements ValueLattice<CombinationDomainLattice<V>> {
 
@@ -79,8 +73,8 @@ public class CombinationDomainLattice<V extends Lattice<V>> implements ValueLatt
 
 	/**
 	 * The value environment component, recording the abstract value (e.g.,
-	 * sign, interval) of each program variable. Kept consistent with the
-	 * symbolic component via {@link #refineEnvFromSymbolic}.
+	 * sign, interval) of each program variable: the abstraction of the symbolic
+	 * component (see {@link CombinationDomain}).
 	 */
 	private final ValueEnvironment<V> env;
 
@@ -418,15 +412,10 @@ public class CombinationDomainLattice<V extends Lattice<V>> implements ValueLatt
 	}
 
 	/**
-	 * Computes the least upper bound of this element and {@code other}.
-	 * <p>
-	 * <strong>Symbolic policy:</strong> {@code this.symbolic} is kept fixed
-	 * (pre-loop / block-entry state). {@code other.symbolic} (the block body
-	 * summary) is used only for value refinement via the
-	 * {@link ExpressionEvaluator}, not stored in the result.
-	 * <p>
-	 * <strong>Value refinement:</strong> the value environment is joined
-	 * pointwise and then refined using {@code other.symbolic}.
+	 * Joins iterate by iterate (see {@link #getIterates}). The value
+	 * environments are joined, and the symbolic component of {@code other} is
+	 * kept: it is reset anyway at the join points, where a large-statement
+	 * starts.
 	 */
 	@Override
 	public CombinationDomainLattice<V> lub(CombinationDomainLattice<V> other) throws SemanticException {
@@ -469,11 +458,8 @@ public class CombinationDomainLattice<V extends Lattice<V>> implements ValueLatt
 	}
 
 	/**
-	 * Computes the widening of this element and {@code other}. Since the
-	 * symbolic component is reset to top at every join point (preventing
-	 * unbounded growth), widening is simply the result of the second iteration:
-	 * {@code other} is returned directly (subject to the usual top/bottom
-	 * short-circuits).
+	 * Widens iterate by iterate (see {@link #getIterates}). Elements that are
+	 * not partitioned yield {@code other}: the values are not widened.
 	 */
 	@Override
 	public CombinationDomainLattice<V> widening(CombinationDomainLattice<V> other) throws SemanticException {
@@ -507,66 +493,6 @@ public class CombinationDomainLattice<V extends Lattice<V>> implements ValueLatt
 		return iterates == null && (symbolic.isBottom() || env.isBottom());
 	}
 
-	/**
-	 * Re-derives the abstract value for each variable tracked in {@code sym}
-	 * from its symbolic expression using {@code evaluator}, and overrides the
-	 * corresponding binding in {@code base} with the derived value. If
-	 * {@code sym} is top or bottom it is returned unchanged.
-	 *
-	 * @param <V>       the abstract value type
-	 * @param sym       the symbolic state to use for refinement
-	 * @param base      the value environment to refine
-	 * @param evaluator the expression evaluator strategy
-	 *
-	 * @return the refined value environment
-	 *
-	 * @throws SemanticException if an error occurs during refinement
-	 */
-	public static <V extends Lattice<V>> ValueEnvironment<V> refineEnvFromSymbolic(
-			SymbolicDomainLattice sym,
-			ValueEnvironment<V> base,
-			ExpressionEvaluator<V> evaluator)
-			throws SemanticException {
-		return refineEnvFromSymbolic(sym, base, base, evaluator);
-	}
-
-	/**
-	 * Same as
-	 * {@link #refineEnvFromSymbolic(SymbolicDomainLattice, ValueEnvironment, ExpressionEvaluator)},
-	 * but evaluates the symbolic expressions against {@code entry}, the value
-	 * environment at the entry of the current large-statement, while writing
-	 * the derived values into {@code base}.
-	 *
-	 * @param <V>       the abstract value type
-	 * @param sym       the symbolic state to use for refinement
-	 * @param entry     the value environment at block entry
-	 * @param base      the value environment to refine
-	 * @param evaluator the expression evaluator strategy
-	 *
-	 * @return the refined value environment
-	 *
-	 * @throws SemanticException if an error occurs during refinement
-	 */
-	public static <V extends Lattice<V>> ValueEnvironment<V> refineEnvFromSymbolic(
-			SymbolicDomainLattice sym,
-			ValueEnvironment<V> entry,
-			ValueEnvironment<V> base,
-			ExpressionEvaluator<V> evaluator)
-			throws SemanticException {
-		if (sym.isTop() || sym.isBottom())
-			return base;
-
-		ValueEnvironment<V> result = base;
-		for (Identifier id : sym.getKeys()) {
-			SymbolicExpression expr = sym.getSymbolicExpression(id);
-			if (expr == null)
-				continue;
-			V derived = evaluator.evaluate(expr, entry, sym);
-			result = result.putState(id, derived);
-		}
-		return result;
-	}
-
 	// -----------------------------------------------------------------------
 	// Sign-specific evaluator
 	// -----------------------------------------------------------------------
@@ -577,9 +503,7 @@ public class CombinationDomainLattice<V extends Lattice<V>> implements ValueLatt
 	 * <ul>
 	 * <li>{@link Constant} → ZERO / POS / NEG according to the numeric
 	 * value;</li>
-	 * <li>{@link IntvSymbolicVariable} (introduced by {@code inputIntv()}) →
-	 * TOP (the sign of a value in [0, 1] is unknown without further
-	 * analysis);</li>
+	 * <li>{@code inputIntv()} → TOP;</li>
 	 * <li>{@link SymbolicVariable} → sign from the path condition: POS for
 	 * {@code inputPos()}, NEG for {@code inputNeg()}, TOP for plain
 	 * {@code input()};</li>
@@ -612,7 +536,7 @@ public class CombinationDomainLattice<V extends Lattice<V>> implements ValueLatt
 		if (expr instanceof SymbolicVariable && env != null && env.knowsIdentifier((Identifier) expr))
 			return env.getState((Identifier) expr);
 
-		if (expr instanceof IntvSymbolicVariable)
+		if (expr instanceof SymbolicVariable && ((SymbolicVariable) expr).getKind() == InputKind.INTV)
 			return SignLattice.TOP;
 
 		if (expr instanceof SymbolicVariable) {
@@ -668,8 +592,7 @@ public class CombinationDomainLattice<V extends Lattice<V>> implements ValueLatt
 	 * <li>{@link Constant} → singleton interval {@code [n, n]}, supporting
 	 * {@code Integer}, {@code Double}, {@code Float}, and {@code Long}
 	 * constants;</li>
-	 * <li>{@link IntvSymbolicVariable} (introduced by {@code inputIntv()}) →
-	 * {@code [0, 1]} directly;</li>
+	 * <li>{@code inputIntv()} → {@code [0, 1]};</li>
 	 * <li>{@link SymbolicVariable} → interval derived from the path condition:
 	 * {@code [1, +∞]} for {@code inputPos()}, {@code [-∞, -1]} for
 	 * {@code inputNeg()}, {@code [0, 0]} for zero-constrained, TOP
@@ -697,7 +620,7 @@ public class CombinationDomainLattice<V extends Lattice<V>> implements ValueLatt
 		if (expr instanceof SymbolicVariable && env != null && env.knowsIdentifier((Identifier) expr))
 			return env.getState((Identifier) expr);
 
-		if (expr instanceof IntvSymbolicVariable)
+		if (expr instanceof SymbolicVariable && ((SymbolicVariable) expr).getKind() == InputKind.INTV)
 			return new DecimalInterval(0.0, 1.0);
 
 		if (expr instanceof SymbolicVariable) {
@@ -750,15 +673,6 @@ public class CombinationDomainLattice<V extends Lattice<V>> implements ValueLatt
 	 */
 	public ValueEnvironment<V> getEnv() {
 		return env;
-	}
-
-	/**
-	 * Returns the expression evaluator strategy used by this lattice element.
-	 *
-	 * @return the expression evaluator
-	 */
-	public ExpressionEvaluator<V> getEvaluator() {
-		return evaluator;
 	}
 
 	@Override

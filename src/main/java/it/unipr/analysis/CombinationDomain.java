@@ -53,9 +53,9 @@ import java.util.Set;
  * Use {@link #forSign()} to obtain a sign-analysis instance and
  * {@link #forInterval()} for an interval-analysis instance.
  *
- * @param <V> the abstract value type stored in the value environment
- *
  * @author <a href="mailto:vincenzo.arceri@unipr.it">Vincenzo Arceri</a>
+ *
+ * @param <V> the abstract value type stored in the value environment
  */
 public class CombinationDomain<V extends Lattice<V>> implements ValueDomain<CombinationDomainLattice<V>> {
 
