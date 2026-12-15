@@ -438,16 +438,16 @@ public class CombinationDomain<V extends Lattice<V>> implements ValueDomain<Comb
 	 * <ul>
 	 * <li>at the statements where a new large-statement starts (see
 	 * {@link #startsLargeStatement});</li>
-	 * <li>at the guards of the control flow graph with more than one successor
-	 * that is not a {@link Ret}, i.e., the heads of the Kleene stars: their
-	 * outgoing edges start new large-statements with the guard or its negation
-	 * (see {@link #assume});</li>
+	 * <li>at the branching guards of the control flow graph (see
+	 * {@link #isBranchingGuard}), i.e., the guards of the Kleene stars and of
+	 * the conditionals: their outgoing edges start new large-statements with
+	 * the guard or its negation (see {@link #assume});</li>
 	 * <li>at {@link Ret} statements.</li>
 	 * </ul>
-	 * A guard {@code (b ?)} has a single successor that is not a {@link Ret},
-	 * since its false branch reaches a {@link Ret}: it belongs to the current
-	 * large-statement (see {@link #assume}). Otherwise, the state is returned
-	 * unchanged.
+	 * A guard {@code (b ?)} is not a branching guard, since its false branch
+	 * reaches a {@link Ret}: it belongs to the current large-statement (see
+	 * {@link #assume}), also when it is followed by a {@code ⊕}. Otherwise, the
+	 * state is returned unchanged.
 	 */
 	@Override
 	public CombinationDomainLattice<V> smallStepSemantics(CombinationDomainLattice<V> state,
@@ -464,9 +464,13 @@ public class CombinationDomain<V extends Lattice<V>> implements ValueDomain<Comb
 	 * if {@code pp} is a join point (it has more than one predecessor: the end
 	 * of a {@code ⊕} or the head of a {@code *}), or the first statement of a
 	 * branch of a {@code ⊕}. Since LiSA removes the no-op statements of the
-	 * control flow graph, the latter is recognized as the only successor of a
-	 * statement with more than one unconditional outgoing edge (towards
-	 * statements that are not {@link Ret}).
+	 * control flow graph, the edges entering the branches of a {@code ⊕} leave
+	 * the statement preceding it, which can be an assignment, a guard
+	 * {@code (b ?)} (whose true edge then reaches each branch), or the guard of
+	 * a Kleene star (whose false edge then reaches each branch): the first
+	 * statement of a branch is then recognized as the only successor, along an
+	 * edge of a given kind, of a statement with more than one outgoing edge of
+	 * that kind towards statements that are not {@link Ret}.
 	 */
 	private static boolean startsLargeStatement(ProgramPoint pp) {
 		if (!(pp instanceof Statement))
@@ -476,26 +480,30 @@ public class CombinationDomain<V extends Lattice<V>> implements ValueDomain<Comb
 			return true;
 		if (ingoing.size() == 1) {
 			Edge in = ingoing.iterator().next();
-			Collection<Edge> siblings = pp.getCFG().getOutgoingEdges(in.getSource());
-			return in.isUnconditional() && siblings.stream().allMatch(Edge::isUnconditional)
-					&& liveSuccessors(siblings) > 1;
+			return pp.getCFG().getOutgoingEdges(in.getSource()).stream()
+					.filter(e -> e.getClass() == in.getClass() && isLive(e)).count() > 1;
 		}
 		return false;
 	}
 
 	/**
-	 * Yields {@code true} if {@code pp} is a guard of the control flow graph
-	 * with more than one successor that is not a {@link Ret}.
+	 * Yields {@code true} if {@code pp} is a branching guard, i.e., a guard of
+	 * the control flow graph whose true and false edges both reach statements
+	 * that are not {@link Ret}: the guard of a Kleene star, or of a conditional
+	 * {@code (b ? c)}, i.e., {@code (b?; c) ⊕ (¬b?)}. Since the {@code *} or
+	 * {@code ⊕} starts before the guard, the current large-statement ends
+	 * before it.
 	 */
 	private static boolean isBranchingGuard(ProgramPoint pp) {
 		if (!(pp instanceof Statement))
 			return false;
 		Collection<Edge> outgoing = pp.getCFG().getOutgoingEdges((Statement) pp);
-		return outgoing.stream().anyMatch(e -> !e.isUnconditional()) && liveSuccessors(outgoing) > 1;
+		return outgoing.stream().anyMatch(e -> e instanceof TrueEdge && isLive(e))
+				&& outgoing.stream().anyMatch(e -> e instanceof FalseEdge && isLive(e));
 	}
 
-	private static long liveSuccessors(Collection<Edge> edges) {
-		return edges.stream().filter(e -> !(e.getDestination() instanceof Ret)).count();
+	private static boolean isLive(Edge edge) {
+		return !(edge.getDestination() instanceof Ret);
 	}
 
 	/**
@@ -519,15 +527,21 @@ public class CombinationDomain<V extends Lattice<V>> implements ValueDomain<Comb
 	 * bottom.
 	 * <p>
 	 * The guard of a Kleene star {@code (b ?; c)*} is the head of a loop of the
-	 * control flow graph, whose outgoing edges assume {@code b} (towards the
-	 * loop body) and {@code !b} (towards the loop exit). Since the abstract
+	 * control flow graph, whose outgoing edges are a true edge (towards the
+	 * loop body) and a false edge (towards the loop exit). The abstract
 	 * semantics of the Kleene star is the join of its iterates, {@code ⊔{(⦇b?;
-	 * c⦈)^n a | n ∈ ℕ}}, the iterates are not joined at the loop head (see
-	 * {@link CombinationDomainLattice#getIterates}): entering the loop body
-	 * starts a new iteration of each iterate (see
-	 * {@link CombinationDomainLattice#shiftIterates}), and exiting the loop
-	 * joins them (see {@link CombinationDomainLattice#joinIterates}) before
-	 * assuming {@code !b}.
+	 * c⦈)^n a | n ∈ ℕ}}: hence, the iterates are not joined at the loop head
+	 * (see {@link CombinationDomainLattice#getIterates}), and
+	 * <ul>
+	 * <li>the true edge starts a new iteration of each iterate (see
+	 * {@link CombinationDomainLattice#shiftIterates}), whose large-statement
+	 * begins with the guard {@code b?};</li>
+	 * <li>the false edge joins the iterates (see
+	 * {@link CombinationDomainLattice#joinIterates}), without assuming
+	 * {@code !b}: as in regular commands, {@code (b?; c)*} does not constrain
+	 * the states exiting the loop, and a loop exiting when {@code b} does not
+	 * hold is written {@code (b?; c)*; (!b ?)}.</li>
+	 * </ul>
 	 */
 	@Override
 	public CombinationDomainLattice<V> assume(CombinationDomainLattice<V> state,
@@ -538,7 +552,7 @@ public class CombinationDomain<V extends Lattice<V>> implements ValueDomain<Comb
 			if (edge instanceof TrueEdge)
 				state = state.shiftIterates(maxIterates);
 			else if (edge instanceof FalseEdge)
-				state = state.joinIterates();
+				return state.joinIterates();
 		}
 		if (state.isPartitioned())
 			return state.mapIterates(iterate -> assumeGuard(iterate, expression, src, dest, oracle));

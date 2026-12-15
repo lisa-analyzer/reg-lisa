@@ -32,6 +32,7 @@ import it.unive.lisa.symbolic.value.operator.binary.NumericNonOverflowingMul;
 import it.unive.lisa.symbolic.value.operator.binary.NumericNonOverflowingSub;
 import it.unive.lisa.type.Untyped;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -181,81 +182,88 @@ public class SymbolicAbstractDomain implements ValueDomain<SymbolicDomainLattice
 	}
 
 	/**
-	 * Processes a flat list of constraints, merging comparison constraints on
-	 * the same variable. Returns {@code null} to signal a contradiction. For
-	 * two lower-bound constraints on the same variable ({@code var > k1} and
-	 * {@code var > k2}), the strictest one (largest {@code k}) is kept. For two
-	 * upper-bound constraints ({@code var < k1} and {@code var < k2}), the
-	 * strictest one (smallest {@code k}) is kept.
+	 * Processes a flat list of constraints, merging the bounds on the same
+	 * variable. Returns {@code null} to signal a contradiction. Among the lower
+	 * bounds on the same variable ({@code var > k} and {@code var >= k}), the
+	 * strictest one is kept: the one with the largest {@code k}, and the strict
+	 * one if {@code k} is the same. Analogously, among the upper bounds
+	 * ({@code var < k} and {@code var <= k}), the one with the smallest
+	 * {@code k} is kept, and the strict one if {@code k} is the same.
 	 *
 	 * @param constraints the flat list of atomic constraints
 	 *
 	 * @return the simplified list, or {@code null} if a contradiction is found
 	 */
 	private List<SymbolicExpression> simplifyComparisons(List<SymbolicExpression> constraints) {
-		// Each entry: [varExpr, lowerBoundConst-or-null,
-		// upperBoundConst-or-null]
-		List<Object[]> varEntries = new ArrayList<>();
+		// for each variable: the strictest lower and upper bounds
+		Map<SymbolicExpression, Bound[]> bounds = new LinkedHashMap<>();
 		List<SymbolicExpression> other = new ArrayList<>();
 
 		for (SymbolicExpression c : constraints) {
 			if (c instanceof BinaryExpression) {
 				BinaryExpression bin = (BinaryExpression) c;
 				BinaryOperator op = bin.getOperator();
-				if ((op instanceof ComparisonGt || op instanceof ComparisonLt)
+				if ((op instanceof ComparisonGt || op instanceof ComparisonGe || op instanceof ComparisonLt
+						|| op instanceof ComparisonLe)
 						&& bin.getRight() instanceof Constant
 						&& ((Constant) bin.getRight()).getValue() instanceof Number) {
-					SymbolicExpression var = bin.getLeft();
-					float k = ((Number) ((Constant) bin.getRight()).getValue()).floatValue();
-
-					// Find existing entry for this variable
-					Object[] entry = null;
-					for (Object[] e : varEntries)
-						if (((SymbolicExpression) e[0]).equals(var)) {
-							entry = e;
-							break;
-						}
-					if (entry == null) {
-						entry = new Object[] { var, null, null };
-						varEntries.add(entry);
-					}
-
-					if (op instanceof ComparisonGt) {
-						// lower bound: keep the strictest (largest k)
-						if (entry[1] == null || k > ((Number) ((Constant) entry[1]).getValue()).floatValue())
-							entry[1] = bin.getRight();
-					} else {
-						// upper bound: keep the strictest (smallest k)
-						if (entry[2] == null || k < ((Number) ((Constant) entry[2]).getValue()).floatValue())
-							entry[2] = bin.getRight();
-					}
+					boolean lower = op instanceof ComparisonGt || op instanceof ComparisonGe;
+					Bound b = new Bound((Constant) bin.getRight(),
+							op instanceof ComparisonGt || op instanceof ComparisonLt);
+					Bound[] entry = bounds.computeIfAbsent(bin.getLeft(), v -> new Bound[2]);
+					int i = lower ? 0 : 1;
+					if (entry[i] == null || b.stricterThan(entry[i], lower))
+						entry[i] = b;
 					continue;
 				}
 			}
-			other.add(c);
+			if (!other.contains(c))
+				other.add(c);
 		}
 
 		List<SymbolicExpression> result = new ArrayList<>(other);
-		for (Object[] entry : varEntries) {
-			SymbolicExpression var = (SymbolicExpression) entry[0];
-			Constant lb = (Constant) entry[1];
-			Constant ub = (Constant) entry[2];
-
-			if (lb != null && ub != null) {
-				float lbVal = ((Number) lb.getValue()).floatValue();
-				float ubVal = ((Number) ub.getValue()).floatValue();
-				if (lbVal >= ubVal)
-					return null; // contradiction: var > lb && var < ub with lb
-									// >= ub
-			}
+		for (Map.Entry<SymbolicExpression, Bound[]> e : bounds.entrySet()) {
+			SymbolicExpression var = e.getKey();
+			Bound lb = e.getValue()[0];
+			Bound ub = e.getValue()[1];
+			if (lb != null && ub != null
+					&& (lb.value() > ub.value() || (lb.value() == ub.value() && (lb.strict || ub.strict))))
+				return null; // contradiction: no value between the bounds
 			if (lb != null)
-				result.add(new BinaryExpression(Untyped.INSTANCE, var, lb,
-						ComparisonGt.INSTANCE, SyntheticLocation.INSTANCE));
+				result.add(new BinaryExpression(Untyped.INSTANCE, var, lb.constant,
+						lb.strict ? ComparisonGt.INSTANCE : ComparisonGe.INSTANCE, SyntheticLocation.INSTANCE));
 			if (ub != null)
-				result.add(new BinaryExpression(Untyped.INSTANCE, var, ub,
-						ComparisonLt.INSTANCE, SyntheticLocation.INSTANCE));
+				result.add(new BinaryExpression(Untyped.INSTANCE, var, ub.constant,
+						ub.strict ? ComparisonLt.INSTANCE : ComparisonLe.INSTANCE, SyntheticLocation.INSTANCE));
 		}
 		return result;
+	}
+
+	/**
+	 * A bound {@code k} on a variable, either strict or not.
+	 */
+	private static final class Bound {
+		private final Constant constant;
+		private final boolean strict;
+
+		private Bound(Constant constant, boolean strict) {
+			this.constant = constant;
+			this.strict = strict;
+		}
+
+		private float value() {
+			return ((Number) constant.getValue()).floatValue();
+		}
+
+		/**
+		 * Yields {@code true} if this bound is stricter than {@code other}, as
+		 * a lower bound if {@code lower} holds, as an upper bound otherwise.
+		 */
+		private boolean stricterThan(Bound other, boolean lower) {
+			if (value() != other.value())
+				return lower ? value() > other.value() : value() < other.value();
+			return strict && !other.strict;
+		}
 	}
 
 	/**

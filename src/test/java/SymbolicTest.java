@@ -177,6 +177,12 @@ public class SymbolicTest extends RegLiSAAnalysisExecutor {
 	}
 
 	@Test
+	public void testSymbolic21() throws AnalysisSetupException, IOException {
+		CronConfiguration conf = signConf("test21", false);
+		perform(conf);
+	}
+
+	@Test
 	public void testRelu() throws AnalysisSetupException, IOException {
 		CronConfiguration conf = intvConf("relu", false);
 		perform(conf);
